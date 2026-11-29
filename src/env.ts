@@ -11,3 +11,16 @@ export function warn(message: string): void {
 export function workingDirectory(): string {
   return process.cwd();
 }
+
+// Read when a file compiles, not when the plugin is made, since a preload
+// after svelte-bun's may install the DOM.
+export function hasDom(): boolean {
+  const document: unknown = Reflect.get(globalThis, "document");
+  return typeof document === "object" && document !== null;
+}
+
+// Under `bun test --isolate`, the running test file, since Bun runs the
+// preload again for each.
+export function entryFile(): string {
+  return Bun.main;
+}

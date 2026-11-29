@@ -39,6 +39,11 @@ with its TypeScript stripped first.
 
 `compiler` is the app's own `svelte/compiler`,
 so the app's Svelte version compiles its files.
+With Svelte 3 or 4, read from `compiler.VERSION`,
+`side` becomes `generate: "dom"` or `"ssr"`,
+`css` the value that version takes, and `hmr` is dropped;
+a `<script lang="ts">` has its types stripped, as Svelte 5 does itself,
+and a `.svelte.js` file, plain script before runes, comes back as is.
 
 ## `scanImports`
 

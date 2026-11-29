@@ -3,7 +3,8 @@
 Svelte for Bun.build and Bun's dev server.
 
 svelte-bun compiles Svelte 5 components and rune modules for Bun's dev
-server and `Bun.build`, from one line of bunfig.
+server and `Bun.build`, from one line of bunfig,
+and Svelte 3 and 4 components too.
 It reads `svelte.config.js`, so your preprocessors
 and compiler options work as they do under Vite,
 and it handles the cases where Bun's dev server breaks a Svelte app.
@@ -50,7 +51,9 @@ export default {
 ```
 
 In `bun run` and `bun test`, a preload compiles the `.svelte` files
-Bun's runtime imports, with the same config:
+Bun's runtime imports, with the same config,
+for the client in a test file with a DOM and for the server in one
+marked `@vitest-environment node`:
 
 ```toml
 # bunfig.toml
@@ -88,7 +91,8 @@ A host with its own bundler compiles files through
 ## Docs
 
 - [Options](https://github.com/metonym/svelte-bun/blob/master/docs/options.md):
-  every option, `svelte.config.js`, custom renderers, and the preload
+  every option, `svelte.config.js`, Svelte 3 and 4, custom renderers,
+  and the preload
 - [Compile API](https://github.com/metonym/svelte-bun/blob/master/docs/compile.md):
   `compileFile()` and `scanImports()`, for another host
 - [Recipes](https://github.com/metonym/svelte-bun/blob/master/docs/recipes.md):

@@ -10,11 +10,38 @@ import {
   createCompileCache,
   preprocessSalt,
 } from "./cache.ts";
-import { compileFile, type Side, type SvelteCompiler } from "./component.ts";
-import { productionByEnv, warn, workingDirectory } from "./env.ts";
+import {
+  compileFile,
+  type Side,
+  type SvelteCompiler,
+  toSvelteMajor,
+} from "./component.ts";
+import {
+  entryFile,
+  hasDom,
+  productionByEnv,
+  warn,
+  workingDirectory,
+} from "./env.ts";
 import { SvelteBunError } from "./errors.ts";
 import { inlineEsmEnv } from "./esm-env.ts";
-import { type ExportsCache, resolveCondition } from "./resolve.ts";
+import {
+  type ExportsCache,
+  findSvelteRoot,
+  resolveCondition,
+  resolveSvelte,
+  type SvelteRoots,
+} from "./resolve.ts";
+
+/**
+ * Compiler options for one file, given its path, its preprocessed source,
+ * and the static `compilerOptions`; undefined adds none.
+ */
+export type DynamicCompileOptions = (file: {
+  readonly filename: string;
+  readonly code: string;
+  readonly compileOptions: Readonly<Record<string, unknown>>;
+}) => Readonly<Record<string, unknown>> | undefined;
 
 /**
  * The options a plugin compiles with, its own merged over
@@ -30,6 +57,8 @@ export type ResolvedSvelteOptions = {
   readonly cache: boolean | string;
   readonly cacheKey:
     ((path: string, source: string) => string | undefined) | undefined;
+  readonly dynamicCompileOptions: DynamicCompileOptions | undefined;
+  readonly dedupe: boolean;
 };
 
 /**
@@ -52,7 +81,11 @@ export type SvelteBunOptions = {
    * @default NODE_ENV === "production"
    */
   production?: boolean;
-  /** @default what the dev server asks for, else "client" */
+  /**
+   * @default what the dev server asks for; at runtime, "client" with a DOM,
+   * "server" in a test file marked `@vitest-environment node`;
+   * else "client"
+   */
   side?: Side;
   /** @default svelte.config.js's */
   preprocess?: unknown;
@@ -64,6 +97,19 @@ export type SvelteBunOptions = {
   extensions?: readonly string[];
   /** @default svelte.config.js's */
   compilerOptions?: Readonly<Record<string, unknown>>;
+  /**
+   * Compiler options for one file, merged over `compilerOptions`, as
+   * vite-plugin-svelte's hook of the same name gives them.
+   * @default svelte.config.js's `vitePlugin.dynamicCompileOptions`
+   */
+  dynamicCompileOptions?: DynamicCompileOptions;
+  /**
+   * Whether `svelte` and `svelte/*` resolve from `root` for every file
+   * that imports them, as Vite's `dedupe` does. On Svelte 5 it costs the
+   * dev server its hot updates.
+   * @default true on Svelte 3 and 4, which have no HMR; false on 5
+   */
+  dedupe?: boolean;
   /**
    * `"external"` writes the CSS beside the component, so its relative
    * `@import`s resolve; `"injected"` keeps it in the JS.
@@ -102,17 +148,24 @@ type Config = {
   preprocess?: unknown;
   extensions?: readonly string[];
   compilerOptions?: Readonly<Record<string, unknown>>;
+  dynamicCompileOptions?: DynamicCompileOptions;
 };
 
 type Setup = {
-  compiler: SvelteCompiler & { VERSION?: string };
+  compiler: SvelteCompiler;
+  major: number;
   preprocess: unknown;
   compilerOptions: Readonly<Record<string, unknown>> | undefined;
   renderer: string | undefined;
   conditions: readonly string[];
+  dedupe: boolean;
 };
 
 const RUNE_MODULE = /\.svelte\.[jt]s$/;
+const SVELTE_SPECIFIER = /^svelte(\/|$)/;
+// Vitest's and Jest's per-file comment, matched anywhere in the file,
+// since Bun's test runner reads it there too.
+const NODE_ENVIRONMENT = /@(?:vitest|jest)-environment\s+node\b/;
 const escapeRegExp = (text: string) =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const BARE = /^[@a-z]/;
@@ -162,6 +215,26 @@ function parseConfig(module: unknown, file: string): Config {
     }
     parsed.compilerOptions = Object.fromEntries(Object.entries(options));
   }
+  // Where vite-plugin-svelte reads it, so one config serves both.
+  const vitePlugin: unknown =
+    "vitePlugin" in config ? config.vitePlugin : undefined;
+  if (
+    typeof vitePlugin === "object" &&
+    vitePlugin !== null &&
+    "dynamicCompileOptions" in vitePlugin
+  ) {
+    const hook = vitePlugin.dynamicCompileOptions;
+    if (typeof hook !== "function") {
+      throw new SvelteBunError(
+        "SB_CONFIG_INVALID",
+        `svelte-bun config: ${basename(file)}: vitePlugin.dynamicCompileOptions is ${String(hook)}: make it a function`,
+      );
+    }
+    parsed.dynamicCompileOptions = (args) => {
+      const result: unknown = Reflect.apply(hook, undefined, [args]);
+      return isRecord(result) ? result : undefined;
+    };
+  }
   return parsed;
 }
 
@@ -189,16 +262,29 @@ function loadConfig(root: string): Config {
   return parseConfig(module, file);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Svelte 5's compiler has compileModule; 3's and 4's don't.
 function isCompiler(module: unknown): module is SvelteCompiler {
+  if (
+    typeof module !== "object" ||
+    module === null ||
+    !("compile" in module) ||
+    typeof module.compile !== "function" ||
+    !("preprocess" in module) ||
+    typeof module.preprocess !== "function"
+  ) {
+    return false;
+  }
+  const major = toSvelteMajor({
+    ...("VERSION" in module ? { VERSION: String(module.VERSION) } : {}),
+  });
+  if (major < 3) return false;
   return (
-    typeof module === "object" &&
-    module !== null &&
-    "compile" in module &&
-    typeof module.compile === "function" &&
-    "compileModule" in module &&
-    typeof module.compileModule === "function" &&
-    "preprocess" in module &&
-    typeof module.preprocess === "function"
+    major < 5 ||
+    ("compileModule" in module && typeof module.compileModule === "function")
   );
 }
 
@@ -216,7 +302,7 @@ function loadCompiler(root: string): SvelteCompiler {
   if (!isCompiler(module)) {
     throw new SvelteBunError(
       "SB_SVELTE_MISSING",
-      `svelte-bun: the svelte in ${root} has no Svelte 5 compiler: run \`bun add -d svelte@5\``,
+      `svelte-bun: the svelte in ${root} has no Svelte 3, 4 or 5 compiler: run \`bun add -d svelte@5\``,
     );
   }
   return module;
@@ -290,6 +376,51 @@ function printWarning(warning: string, path: string): void {
   if (!NODE_MODULES.test(path)) warn(`svelte: ${warning}`);
 }
 
+// From the package, not the compiler, so reading it loads no compiler;
+// undefined where Svelte doesn't resolve.
+function readSvelteMajor(root: string): number | undefined {
+  const svelteRoot = findSvelteRoot(root);
+  if (svelteRoot === undefined) return undefined;
+  try {
+    const manifest: unknown = JSON.parse(
+      readFileSync(join(svelteRoot, "package.json"), "utf8"),
+    );
+    const version =
+      isRecord(manifest) && typeof manifest.version === "string"
+        ? manifest.version
+        : "";
+    const major = Number.parseInt(version, 10);
+    return Number.isNaN(major) ? undefined : major;
+  } catch {
+    return undefined;
+  }
+}
+
+// Key by key, nested objects such as `experimental` too, so a file's
+// `experimental.async` keeps the static `experimental.customRenderer`.
+function mergeOptions(
+  base: Readonly<Record<string, unknown>>,
+  extra: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const current = merged[key];
+    merged[key] =
+      isRecord(current) && isRecord(value)
+        ? mergeOptions(current, value)
+        : value;
+  }
+  return merged;
+}
+
+function declaresNodeEnvironment(file: string): boolean {
+  try {
+    return NODE_ENVIRONMENT.test(readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 /** Svelte for `Bun.build`, Bun's dev server, and Bun's runtime. */
 export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   const root = options.root ?? workingDirectory();
@@ -298,6 +429,10 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   const stylesheets = new Map<string, { css: string; from: string }>();
   const exportsCache: ExportsCache = new Map();
   const barrelCache: BarrelCache = new Map();
+  const svelteRoots: SvelteRoots = new Map();
+  // By `${side} ${kind} ${from} ${specifier}`, so each import of svelte
+  // resolves once.
+  const sveltePaths = new Map<string, string | undefined>();
   let diskCache: { cache: CompileCache; salt: string } | null | undefined;
   const cacheOf = () => {
     if (diskCache !== undefined) return diskCache;
@@ -335,8 +470,13 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   // Read on first use, not when the module loads, because importing
   // `svelte` from svelte-bun creates the default export too.
   let setup: Setup | undefined;
+  // The compiler's own imports reach onResolve while it loads, which would
+  // load it again, half-made: they're Bun's to resolve.
+  let loadingCompiler = false;
   let config: Config | undefined;
   const configOf = (): Config => (config ??= loadConfig(root));
+  const dedupeOf = (): boolean =>
+    options.dedupe ?? (readSvelteMajor(root) ?? 5) < 5;
   const ready = (): Setup => {
     if (setup) return setup;
     const config = configOf();
@@ -345,16 +485,41 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       root,
     );
     const conditions = options.conditions ?? ["svelte"];
+    loadingCompiler = true;
+    let compiler: SvelteCompiler;
+    try {
+      compiler = loadCompiler(root);
+    } finally {
+      loadingCompiler = false;
+    }
     setup = {
-      compiler: loadCompiler(root),
+      compiler,
+      major: toSvelteMajor(compiler),
       preprocess: options.preprocess ?? config.preprocess,
       compilerOptions,
       renderer,
       conditions: renderer
         ? ["svelte-custom-renderer", ...conditions]
         : conditions,
+      dedupe: dedupeOf(),
     };
     return setup;
+  };
+  const dynamicOf = (): DynamicCompileOptions | undefined =>
+    options.dynamicCompileOptions ?? configOf().dynamicCompileOptions;
+  // By test file, so each file is read once; under `--isolate` each file
+  // makes its own plugin, so this holds one entry.
+  const nodeByEntry = new Map<string, boolean>();
+  // At runtime the side follows the file's environment: a DOM means client
+  // output, and a test file marked for Node, server output. Otherwise
+  // undefined, so the default holds, as before the environment counted.
+  const environmentSide = (): Side | undefined => {
+    if (hasDom()) return "client";
+    const entry = entryFile();
+    if (!nodeByEntry.has(entry)) {
+      nodeByEntry.set(entry, declaresNodeEnvironment(entry));
+    }
+    return nodeByEntry.get(entry) === true ? "server" : undefined;
   };
 
   const resolveEntry = (specifier: string, importer: string) => {
@@ -386,6 +551,8 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         conditions: options.conditions ?? ["svelte"],
         cache: options.cache ?? false,
         cacheKey: options.cacheKey,
+        dynamicCompileOptions: dynamicOf(),
+        dedupe: dedupeOf(),
       });
     },
   };
@@ -406,34 +573,96 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       // process.env.NODE_ENV in its output, as development unless the
       // build defines it. Bun.plugin() at runtime has no config, though
       // the type says it does.
-      const config: { define?: Record<string, string> } | undefined =
+      const config:
+        { define?: Record<string, string>; target?: string } | undefined =
         build.config;
       const define = config?.define ?? {};
       // compat: Bun passes each onLoad a side in Bun.build too, by target,
       // so only the config tells the dev server, which names no
       // entrypoints, from a build; at runtime there's no config.
       const inDevServer = config !== undefined && !("entrypoints" in config);
+      const atRuntime = config === undefined;
       if (config && production && !("process.env.NODE_ENV" in define)) {
         config.define = {
           ...define,
           "process.env.NODE_ENV": JSON.stringify("production"),
         };
       }
+      // onResolve gets no side, so a build's comes from its target.
+      const buildSide: Side =
+        config?.target === "bun" || config?.target === "node"
+          ? "server"
+          : "client";
+
+      // `svelte` itself by the side's conditions: from root when deduped,
+      // and at runtime when the environment picked the side, so a test
+      // needs no `--conditions`. Otherwise Bun resolves it, as before.
+      const resolveSvelteFor = (
+        specifier: string,
+        importer: string,
+        kind: string,
+      ): string | undefined => {
+        const { dedupe, conditions } = ready();
+        const environment =
+          atRuntime && options.side === undefined
+            ? environmentSide()
+            : undefined;
+        if (!dedupe && environment === undefined) return undefined;
+        const side =
+          options.side ?? environment ?? (atRuntime ? "client" : buildSide);
+        const from = dedupe ? root : dirname(importer);
+        const module = kind === "require-call" ? "require" : "import";
+        const key = `${side} ${module} ${from} ${specifier}`;
+        if (!sveltePaths.has(key)) {
+          const active = new Set([
+            ...conditions,
+            side === "client" ? "browser" : "node",
+            module,
+            "default",
+          ]);
+          sveltePaths.set(
+            key,
+            resolveSvelte(specifier, from, active, {
+              roots: svelteRoots,
+              exports: exportsCache,
+            }),
+          );
+        }
+        return sveltePaths.get(key);
+      };
 
       build.onResolve({ filter: BARE }, (args) => {
-        const path = resolveCondition(
-          args.path,
-          args.importer,
-          ready().conditions,
-          exportsCache,
-        );
+        if (loadingCompiler) return undefined;
+        const path =
+          (SVELTE_SPECIFIER.test(args.path)
+            ? resolveSvelteFor(args.path, args.importer, args.kind)
+            : undefined) ??
+          resolveCondition(
+            args.path,
+            args.importer,
+            ready().conditions,
+            exportsCache,
+          );
         return path === undefined ? undefined : { path };
       });
 
       build.onLoad({ filter: COMPONENT_OR_RUNES }, async (args) => {
-        const { compiler, preprocess, compilerOptions, renderer } = ready();
-        checkRuntime(args.path);
-        const side = options.side ?? devServerSide(args) ?? "client";
+        const {
+          compiler,
+          major,
+          preprocess,
+          compilerOptions,
+          renderer,
+          dedupe,
+        } = ready();
+        // A dedupe resolves every file's Svelte from root, so there's no
+        // second copy to report.
+        if (!dedupe) checkRuntime(args.path);
+        const side =
+          options.side ??
+          devServerSide(args) ??
+          (atRuntime ? environmentSide() : undefined) ??
+          "client";
         const loaded = options.load?.(args.path);
         const replaced = typeof loaded === "string" ? loaded : loaded?.code;
         let source = replaced ?? (await Bun.file(args.path).text());
@@ -467,6 +696,14 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
               barrelCache,
             );
           }
+          const dynamic = dynamicOf()?.({
+            filename: args.path,
+            code: source,
+            compileOptions: compilerOptions ?? {},
+          });
+          const fileOptions = dynamic
+            ? mergeOptions(compilerOptions ?? {}, dynamic)
+            : compilerOptions;
           const hmr = !production && inDevServer && devServerHmr(args);
           const key = [
             args.path,
@@ -476,7 +713,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             !production,
             hmr,
             options.css,
-            compilerKey(compilerOptions),
+            compilerKey(fileOptions),
           ];
           const hit = disk?.cache.compiled(key);
           if (hit) out = hit;
@@ -488,7 +725,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
               // Only the dev server provides `import.meta.hot`.
               hmr,
               ...(options.css ? { css: options.css } : {}),
-              ...(compilerOptions ? { compilerOptions } : {}),
+              ...(fileOptions ? { compilerOptions: fileOptions } : {}),
             });
             disk?.cache.saveCompiled(key, out);
           }
@@ -503,8 +740,8 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         let js = out.js;
         // compat: Bun's dev server re-exports Svelte's `$document` and
         // `$window` by value, before `mount` assigns them, so the client
-        // reads the globals instead.
-        if (side === "client" && inDevServer) {
+        // reads the globals instead. Svelte 3 and 4 have no `$.` runtime.
+        if (side === "client" && inDevServer && major >= 5) {
           js = js.replace(LIVE_GLOBAL, "$1");
         }
         // A custom renderer has no DOM for CSS to style.
@@ -531,7 +768,9 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         return { contents: entry.css, loader: "css", watchFiles: [entry.from] };
       });
 
-      if (production) {
+      // Svelte 3's and 4's runtimes import no esm-env, so only 5's
+      // is rewritten.
+      if (production && (readSvelteMajor(root) ?? 5) >= 5) {
         // compat: Bun doesn't fold a constant imported from another
         // module, so Svelte's `if (DEV)` branches would ship.
         const browser = (options.side ?? "client") === "client";

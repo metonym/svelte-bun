@@ -1,7 +1,12 @@
+import { SvelteBunError } from "./errors.ts";
+import type * as Legacy from "./legacy.ts";
+
 export type Side = "client" | "server";
 
-/** The parts of `svelte/compiler` svelte-bun calls. */
+/** The parts of `svelte/compiler` svelte-bun calls, from Svelte 3 on. */
 export type SvelteCompiler = {
+  /** Svelte's version; its major decides how a file compiles. */
+  VERSION?: string;
   compile(
     source: string,
     options: Record<string, unknown>,
@@ -10,7 +15,8 @@ export type SvelteCompiler = {
     css: { code: string } | null;
     warnings: readonly SvelteWarning[];
   };
-  compileModule(
+  /** Svelte 5's, for rune modules; Svelte 3 and 4 have none. */
+  compileModule?(
     source: string,
     options: Record<string, unknown>,
   ): { js: { code: string }; warnings: readonly SvelteWarning[] };
@@ -60,37 +66,95 @@ function isRuneModule(path: string): boolean {
   return RUNE_MODULE.test(path);
 }
 
-/** Compiles a component, or a `.svelte.ts` or `.svelte.js` rune module. */
-export function compileFile(
-  compiler: SvelteCompiler,
-  source: string,
-  options: CompileFileOptions,
+// A compiler without a version is taken for Svelte 5, as before Svelte 3
+// and 4 compiled.
+export function toSvelteMajor(compiler: { VERSION?: string }): number {
+  const major = Number.parseInt(compiler.VERSION ?? "", 10);
+  return Number.isNaN(major) ? 5 : major;
+}
+
+// The transpiler is made here, not on import, so the module imports where
+// Bun isn't: a tool on Node reads a plugin's options without compiling.
+function stripTypes(source: string, filename: string): string {
+  return filename.endsWith(".ts")
+    ? new Bun.Transpiler({ loader: "ts" }).transformSync(source)
+    : source;
+}
+
+function toCompiled(
+  result: ReturnType<SvelteCompiler["compile"]>,
+  filename: string,
 ): CompiledFile {
-  const { filename, side, dev = false, hmr = false } = options;
-  const shared = { ...options.compilerOptions, filename, generate: side, dev };
-  if (isRuneModule(filename)) {
-    // compileModule reads JavaScript only. The transpiler is made here,
-    // not on import, so the module imports where Bun isn't: a tool on Node
-    // reads a plugin's options without compiling.
-    const js = filename.endsWith(".ts")
-      ? new Bun.Transpiler({ loader: "ts" }).transformSync(source)
-      : source;
-    const result = compiler.compileModule(js, shared);
-    return {
-      js: result.js.code,
-      warnings: result.warnings.map((w) => formatWarning(w, filename)),
-    };
-  }
-  const result = compiler.compile(source, {
-    ...shared,
-    css: options.css ?? "external",
-    hmr: hmr && side === "client",
-  });
   const warnings = result.warnings.map((w) => formatWarning(w, filename));
   const css = result.css?.code;
   return css
     ? { js: result.js.code, css, warnings }
     : { js: result.js.code, warnings };
+}
+
+// Before Svelte 5 there are no rune modules, so a `.svelte.js` file is
+// plain script.
+function compileLegacy(
+  compiler: SvelteCompiler,
+  major: number,
+  source: string,
+  options: CompileFileOptions,
+): CompiledFile {
+  const { filename } = options;
+  if (isRuneModule(filename)) {
+    return { js: stripTypes(source, filename), warnings: [] };
+  }
+  // Loaded here, not on import, so a Svelte 5 app never loads it.
+  // eslint-disable-next-line typescript/no-unsafe-assignment -- import.meta.require is untyped; the module is this package's own
+  const legacy: typeof Legacy = import.meta.require("./legacy.ts");
+  const prepared = legacy.toLegacyCompile(major, source, {
+    filename,
+    side: options.side,
+    dev: options.dev ?? false,
+    css: options.css ?? "external",
+    compilerOptions: options.compilerOptions,
+  });
+  return toCompiled(
+    compiler.compile(prepared.source, prepared.compileOptions),
+    filename,
+  );
+}
+
+/**
+ * Compiles a component, or a `.svelte.ts` or `.svelte.js` rune module,
+ * with Svelte 5, 4 or 3.
+ */
+export function compileFile(
+  compiler: SvelteCompiler,
+  source: string,
+  options: CompileFileOptions,
+): CompiledFile {
+  const major = toSvelteMajor(compiler);
+  if (major < 5) return compileLegacy(compiler, major, source, options);
+  const { filename, side, dev = false, hmr = false } = options;
+  const shared = { ...options.compilerOptions, filename, generate: side, dev };
+  if (isRuneModule(filename)) {
+    if (!compiler.compileModule) {
+      throw new SvelteBunError(
+        "SB_SVELTE_MISSING",
+        `svelte-bun: Svelte ${compiler.VERSION ?? "5"} has no compileModule: install Svelte 5's compiler`,
+      );
+    }
+    // compileModule reads JavaScript only.
+    const result = compiler.compileModule(stripTypes(source, filename), shared);
+    return {
+      js: result.js.code,
+      warnings: result.warnings.map((w) => formatWarning(w, filename)),
+    };
+  }
+  return toCompiled(
+    compiler.compile(source, {
+      ...shared,
+      css: options.css ?? "external",
+      hmr: hmr && side === "client",
+    }),
+    filename,
+  );
 }
 
 function formatWarning(warning: SvelteWarning, filename: string): string {

@@ -18,10 +18,12 @@ await Bun.build({
 | :---------------- | :------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
 | `root`            | where `svelte.config.js` and `svelte` resolve from                                                                         | the working directory                         |
 | `production`      | no development checks or HMR, Svelte's dev-only runtime code dropped, and `process.env.NODE_ENV` defined as `"production"` | `NODE_ENV === "production"`                   |
-| `side`            | `"client"` or `"server"` output                                                                                            | what the dev server asks for, else `"client"` |
+| `side`            | `"client"` or `"server"` output                                                                                            | what the dev server asks for; at runtime, [the environment's](#the-side-at-runtime); else `"client"` |
 | `preprocess`      | Svelte preprocessors                                                                                                       | `svelte.config.js`'s                          |
 | `extensions`      | the file extensions compiled as components, such as `".md"` for pages a preprocessor turns into components                    | `svelte.config.js`'s, else `[".svelte"]`      |
 | `compilerOptions` | passed to Svelte's `compile()`                                                                                             | `svelte.config.js`'s                          |
+| `dynamicCompileOptions` | a function of the file that returns compiler options for it, merged over `compilerOptions`                         | `svelte.config.js`'s `vitePlugin.dynamicCompileOptions` |
+| `dedupe`          | `svelte` and `svelte/*` resolve from `root`, whoever imports them                                                         | `true` on Svelte 3 and 4, `false` on 5        |
 | `css`             | `"external"`: a stylesheet beside the component; `"injected"`: in the JS                                                   | `"external"`                                  |
 | `conditions`      | export conditions packages resolve through, the first match winning                                                        | `["svelte"]`                                  |
 | `onwarn`          | what to do with each Svelte warning, `file:line:column message`                                                            | print it, except under `node_modules`         |
@@ -33,7 +35,8 @@ await Bun.build({
 
 svelte-bun reads the first of `svelte.config.js`,
 `.mjs` and `.ts` in `root`, and takes its `preprocess`,
-`compilerOptions` and `extensions`, as vite-plugin-svelte does.
+`compilerOptions`, `extensions` and `vitePlugin.dynamicCompileOptions`,
+as vite-plugin-svelte does.
 An option passed to `svelte()` wins over the file.
 A config that fails to load fails the build with `SB_CONFIG_UNREADABLE`,
 and a `compilerOptions` that isn't an object,
@@ -51,6 +54,60 @@ in builds and in the dev server.
 A Markdown page a preprocessor turns into a component
 takes `extensions: [".svelte", ".md"]`.
 `.svelte.js` and `.svelte.ts` rune modules compile as before.
+
+## Svelte 3 and 4
+
+svelte-bun compiles with the Svelte that `root` resolves, 3, 4 or 5,
+read from its `VERSION`.
+On 3 and 4, `side` becomes `generate: "dom"` or `"ssr"`,
+`css` becomes the boolean or string that version takes,
+and there's no HMR.
+A `<script lang="ts">` has its types stripped by Bun's transpiler,
+as Svelte 5 does itself; an import only the markup uses stays.
+There are no rune modules before Svelte 5,
+so a `.svelte.js` file is plain script.
+
+A test harness with its own Svelte, beside a project on another major,
+compiles components from outside it.
+Those import `svelte` from the project's copy,
+so on 3 and 4 `dedupe` is on, and `svelte` and `svelte/*` resolve from
+`root` for every file, as Vite's `dedupe: ["svelte"]` does:
+
+```toml
+# tests-svelte4/bunfig.toml
+[test]
+preload = ["svelte-bun/register"]
+```
+
+Run `bun test` from the harness directory, so it's `root`.
+On Svelte 5, `dedupe` stays off unless set: in Bun's dev server,
+a plugin that resolves `svelte/*` turns every hot update into a
+full reload.
+
+## `dynamicCompileOptions`
+
+A function of each file that returns compiler options for it,
+or `undefined` for none, as vite-plugin-svelte's hook of the same name.
+It's given `{ filename, code, compileOptions }`:
+the path, the source after preprocessing,
+and the static `compilerOptions`.
+Its result merges over `compilerOptions` key by key,
+nested objects such as `experimental` included,
+and is part of the compile cache's key.
+In `svelte.config.js` it goes where vite-plugin-svelte reads it,
+so one config serves both:
+
+```js
+// svelte.config.js
+export default {
+  vitePlugin: {
+    dynamicCompileOptions: ({ filename }) =>
+      filename.endsWith(".async.svelte")
+        ? { experimental: { async: true } }
+        : undefined,
+  },
+};
+```
 
 ## `conditions`
 
@@ -129,8 +186,9 @@ An entry is keyed by everything that makes it:
   and the lockfile beside `root`, since the preprocessors are functions
   svelte-bun can't read, and what `cacheKey` returns.
 - **Compiled**: the path, the source after preprocessing,
-  the Svelte and svelte-bun versions, `compilerOptions`, the side,
-  production, and `css`.
+  the Svelte and svelte-bun versions,
+  `compilerOptions` with the file's `dynamicCompileOptions` merged in,
+  the side, production, and `css`.
 
 A preprocessor whose output depends on other files,
 as one that inlines another file's source does,
@@ -206,7 +264,8 @@ they belong to a build, not to the project.
 import svelte from "./scripts/svelte.ts";
 
 svelte.api.options;
-// { root, extensions, preprocess, compilerOptions, css, conditions, cache, cacheKey }
+// { root, extensions, preprocess, compilerOptions, css, conditions, cache, cacheKey,
+//   dynamicCompileOptions, dedupe }
 ```
 
 svelte-bun imports on Node too, from 22.12,
@@ -232,6 +291,27 @@ preload = ["svelte-bun/register"]
 
 It registers the same plugin with `Bun.plugin()`,
 so `conditions` apply there too, with no `--conditions` flag.
+
+### The side at runtime
+
+Without `side`, each file compiles for the environment it runs in:
+
+| The file has                                                                  | Output   | `svelte` resolves to                  |
+| :---------------------------------------------------------------------------- | :------- | :------------------------------------ |
+| a DOM: `--environment jsdom` or `happy-dom`, or one a preload installed       | client   | its `browser` entry                   |
+| no DOM, and a `@vitest-environment node` or `@jest-environment node` comment | server   | its default entry, for `svelte/server` |
+| neither                                                                       | client   | what Bun resolves                     |
+
+So one run passes both kinds of test file, with no `--conditions`:
+
+```sh
+bun test --isolate --environment jsdom
+```
+
+Under `--isolate` or `--parallel`, Bun runs the preload again for each
+test file, so each file compiles on its own; without either,
+the first file's environment holds for the run.
+A `side` passed to `svelte()` in a preload of your own wins.
 
 ## Custom renderers
 
@@ -266,7 +346,8 @@ with a `code` from `SvelteBunErrorCode` and a `kind`:
 
 ## Not supported
 
-- Svelte 4 and earlier: svelte-bun compiles with Svelte 5's API.
+- Svelte 2 and earlier.
+- HMR on Svelte 3 and 4, which have none.
 - Building on Node: the plugin uses Bun's plugin API and transpiler.
   Node can import it and read `api.options`.
 - A build pipeline: prerendering, hydration,
