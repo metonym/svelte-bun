@@ -26,25 +26,52 @@ await Bun.build({
 | `dedupe`          | `svelte` and `svelte/*` resolve from `root`, whoever imports them                                                         | `true` on Svelte 3 and 4, `false` on 5        |
 | `css`             | `"external"`: a stylesheet beside the component; `"injected"`: in the JS                                                   | `"external"`                                  |
 | `conditions`      | export conditions packages resolve through, the first match winning                                                        | `["svelte"]`                                  |
-| `onwarn`          | what to do with each Svelte warning, `file:line:column message`                                                            | print it, except under `node_modules`         |
+| `onwarn`          | what to do with each Svelte warning, `file:line:column message`                                                            | `svelte.config.js`'s `onwarn`; else print it, except under `node_modules` |
 | `load`            | the source to compile in place of a file's own                                                                             | none                                          |
-| `cache`           | keep each component's preprocessed and compiled output on disk, for `Bun.build`: `true`, or a directory                    | `false`                                       |
+| `cache`           | keep each component's preprocessed and compiled output on disk: `true`, a directory, or `{ dir, maxAge }`                  | `svelte.config.js`'s `svelteBun.cache`; else on in Bun's runtime, off in `Bun.build` |
 | `cacheKey`        | inputs from outside a file that change its preprocessed output                                                             | none                                          |
 
 ## `svelte.config.js`
 
 svelte-bun reads the first of `svelte.config.js`,
 `.mjs` and `.ts` in `root`, and takes its `preprocess`,
-`compilerOptions`, `extensions` and `vitePlugin.dynamicCompileOptions`,
-as vite-plugin-svelte does.
+`compilerOptions`, `extensions`, `onwarn`
+and `vitePlugin.dynamicCompileOptions`, as vite-plugin-svelte does,
+and its own `svelteBun.cache`.
 An option passed to `svelte()` wins over the file.
 A config that fails to load fails the build with `SB_CONFIG_UNREADABLE`,
 and a `compilerOptions` that isn't an object,
-or `extensions` that aren't a list such as `[".svelte", ".md"]`,
-with `SB_CONFIG_INVALID`.
+`extensions` that aren't a list such as `[".svelte", ".md"]`,
+an `onwarn` that isn't a function, or a `svelteBun` key other than
+`cache`, with `SB_CONFIG_INVALID`.
 A component that resolves another copy of Svelte than `root` does fails
 with `SB_DUPLICATE_SVELTE`, naming both:
 two runtimes on a page render nothing.
+
+One config serves Vite and svelte-bun,
+so `svelte-bun/register` runs a project's tests with no preload of
+its own:
+
+```js
+// svelte.config.js
+export default {
+  onwarn: (warning, defaultHandler) => {
+    if (warning.code === "a11y_autofocus") return;
+    defaultHandler(warning);
+  },
+  svelteBun: { cache: { maxAge: "14d" } },
+};
+```
+
+The config's `onwarn` is called as vite-plugin-svelte calls it:
+with each warning as an object, its `code`, `message`, `filename`,
+and the `start`, `end` and `frame` Svelte gives,
+and a `defaultHandler` that prints it.
+`code` is Svelte's own, for the major that compiled the file,
+as vite-plugin-svelte gives it: `a11y_autofocus` on Svelte 5,
+`a11y-autofocus` on 3 and 4.
+An `onwarn` passed to `svelte()` takes the warning as one string,
+`file:line:column message`, and wins over the config's.
 
 ## `extensions`
 
@@ -66,6 +93,36 @@ A `<script lang="ts">` has its types stripped by Bun's transpiler,
 as Svelte 5 does itself; an import only the markup uses stays.
 There are no rune modules before Svelte 5,
 so a `.svelte.js` file is plain script.
+
+A `<!-- svelte-ignore -->` comment can spell its codes as Svelte 5 does:
+before compiling, svelte-bun respells each in the hyphens 3 and 4 use,
+so `a11y_click_events_have_key_events` silences
+`a11y-click-events-have-key-events`, and a comma between codes becomes
+a space.
+The codes Svelte 5 renamed map to their older names,
+from Svelte 5's own table: `block_empty` to `empty-block`,
+`attribute_avoid_is` to `avoid-is`, `attribute_invalid_property_name` to
+`invalid-html-attribute`, `a11y_figcaption_parent`
+and `a11y_figcaption_index` to `a11y-structure`,
+`export_let_unused` to `unused-export-let`,
+and the two reactive declaration codes.
+The source keeps its length, so every warning keeps its position.
+`attribute_illegal_colon` and `bind_invalid_each_rest` stay as they are:
+their older names are longer.
+Only comments in the markup are respelled,
+not `// svelte-ignore` in a `<script>`.
+
+Svelte 3 and 4 also raise warnings that 5 doesn't,
+on markup with no `svelte-ignore` comment, and svelte-bun prints them,
+as it does every warning.
+A harness that runs a Svelte 5 project's tests on 3
+or 4 silences them with a `svelte.config.js` of its own,
+beside its `bunfig.toml`, since the harness directory is `root`:
+
+```js
+// tests-svelte4/svelte.config.js
+export default { onwarn: () => {} };
+```
 
 A test harness with its own Svelte, beside a project on another major,
 compiles components from outside it.
@@ -164,7 +221,7 @@ await carbon.pruneBuild(result);
 
 `cache: true` keeps each component's preprocessed source
 and compiled output in `node_modules/.cache/svelte-bun` under `root`,
-or in the directory `cache` names, so a warm `Bun.build` skips both:
+or in the directory `cache` names, so a warm build skips both:
 
 ```ts
 // build.ts
@@ -180,19 +237,33 @@ the build took 708 ms without a cache, 757 ms filling an empty one,
 and 122 ms from a warm one, medians of 7 on Bun 1.4.6.
 A hit reports the component's warnings again and keeps its CSS.
 
-An entry is keyed by everything that makes it:
+In Bun's runtime, as `svelte-bun/register` runs under `bun test`
+and `bun run`, the cache is on unless `cache` or `svelteBun.cache` sets
+it off: under `bun test --isolate`, each test file compiles again every
+component it imports, and a hit skips that.
+`Bun.build` keeps it off unless asked.
+No environment variable decides it, `NODE_ENV` and `CI` included.
 
-- **Preprocessed**: the path, the source after `load`, `svelte.config.*`
-  and the lockfile beside `root`, since the preprocessors are functions
-  svelte-bun can't read, and what `cacheKey` returns.
+An entry is keyed by everything svelte-bun can see that makes it,
+so an edit to a component or to a salt file misses,
+rather than reading a stale entry:
+
+- **Preprocessed**: the path, the source after `load`,
+  what `cacheKey` returns, and the salt files in `root`:
+  `svelte.config.js`, `.mjs` and `.ts`, `tsconfig.json`,
+  `jsconfig.json`, `bun.lock`, `bun.lockb`, `package-lock.json`,
+  `pnpm-lock.yaml` and `yarn.lock`, since the preprocessors are
+  functions svelte-bun can't read.
 - **Compiled**: the path, the source after preprocessing,
   the Svelte and svelte-bun versions,
   `compilerOptions` with the file's `dynamicCompileOptions` merged in,
   the side, production, and `css`.
 
-A preprocessor whose output depends on other files,
+A preprocessor whose output depends on any other file,
 as one that inlines another file's source does,
-names them in `cacheKey`:
+or one that reads a `tsconfig.json` that `extends` another,
+a PostCSS or a Tailwind config, names those files in `cacheKey`,
+or an edit to them serves the old output:
 
 ```ts
 import { readFileSync } from "node:fs";
@@ -207,9 +278,30 @@ svelte({
 });
 ```
 
+A hit marks its entry as read, by its mtime,
+and an entry unread for longer than `maxAge`, 7 days unless set,
+is removed, so a cache a CI run restores and saves again holds the
+components of the last week, not every version since the first run.
+The scan runs when the cache opens, at most once a day,
+or once each `maxAge` if that's shorter,
+and removes only files named as entries are.
+`maxAge` is a number and a unit, `s`, `m`, `h` or `d`:
+
+```ts
+// build.ts
+import { svelte } from "svelte-bun";
+
+await Bun.build({
+  entrypoints: ["index.html"],
+  outdir: "dist",
+  plugins: [svelte({ cache: { dir: ".cache/svelte", maxAge: "30d" } })],
+});
+```
+
 The dev server doesn't use the cache:
 it keeps compiled modules in memory, and its output has HMR.
-Delete the directory to start over; nothing is evicted.
+A directory that can't be created, as on a read-only checkout,
+means no cache, and no error.
 
 ## One place for the options
 
@@ -290,7 +382,8 @@ preload = ["svelte-bun/register"]
 ```
 
 It registers the same plugin with `Bun.plugin()`,
-so `conditions` apply there too, with no `--conditions` flag.
+so `conditions` apply there too, with no `--conditions` flag,
+and turns the compile [cache](#cache) on unless the config sets it off.
 
 ### The side at runtime
 
@@ -311,6 +404,9 @@ bun test --isolate --environment jsdom
 Under `--isolate` or `--parallel`, Bun runs the preload again for each
 test file, so each file compiles on its own; without either,
 the first file's environment holds for the run.
+With `production` on, as `NODE_ENV=production bun test` sets it,
+Svelte's own runtime follows the file's side too:
+a node file gets the server build of the helpers its components call.
 A `side` passed to `svelte()` in a preload of your own wins.
 
 ## Custom renderers

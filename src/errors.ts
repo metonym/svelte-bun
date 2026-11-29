@@ -7,7 +7,10 @@ export type SvelteBunErrorCode =
   | "SB_SVELTE_MISSING"
   /** `svelte.config.js` threw while loading. */
   | "SB_CONFIG_UNREADABLE"
-  /** A `svelte.config.js` value has the wrong type. */
+  /**
+   * A `svelte.config.js` value, or the `cache` option, isn't one
+   * svelte-bun takes.
+   */
   | "SB_CONFIG_INVALID"
   /** A component resolves a different copy of Svelte than `root` does. */
   | "SB_DUPLICATE_SVELTE"

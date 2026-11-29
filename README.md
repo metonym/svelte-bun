@@ -60,6 +60,17 @@ marked `@vitest-environment node`:
 preload = ["svelte-bun/register"]
 ```
 
+The preload keeps each compile in `node_modules/.cache/svelte-bun`,
+so under `bun test --isolate` a component compiles once,
+not once per test file that imports it.
+An entry is keyed by the component's source, its compiler options,
+`svelte.config.*`, `tsconfig.json` and the lockfile,
+so an edit misses rather than reading a stale entry,
+and one unread for 7 days is removed;
+a preprocessor that reads other files names them in `cacheKey`.
+`svelteBun: { cache: false }` in `svelte.config.js` turns it off;
+`onwarn` there takes each warning as it does under Vite.
+
 ## From code
 
 A production build, and a server build for prerendering:

@@ -43,7 +43,9 @@ With Svelte 3 or 4, read from `compiler.VERSION`,
 `side` becomes `generate: "dom"` or `"ssr"`,
 `css` the value that version takes, and `hmr` is dropped;
 a `<script lang="ts">` has its types stripped, as Svelte 5 does itself,
-and a `.svelte.js` file, plain script before runes, comes back as is.
+a `<!-- svelte-ignore -->` code in Svelte 5's spelling silences the same
+warning ([Options](options.md#svelte-3-and-4)), and a `.svelte.js` file,
+plain script before runes, comes back as is.
 
 ## `scanImports`
 

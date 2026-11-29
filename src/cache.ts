@@ -1,34 +1,153 @@
 import {
+  closeSync,
   existsSync,
+  fstatSync,
+  futimesSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import pkg from "../package.json" with { type: "json" };
-import type { CompiledFile } from "./component.ts";
+import type { CompiledComponent, CompileWarning } from "./component.ts";
+import { nowMs } from "./env.ts";
+import { SvelteBunError } from "./errors.ts";
 
 // A preprocessed source, or a compiled one, on disk under a hash of
-// everything it was made from, so a warm `Bun.build` skips the work.
+// everything it was made from, so a warm build or test run skips
+// the work.
 
 type Part = string | number | boolean | undefined;
+
+/** Where the compile cache lives, and how long an unread entry stays. */
+export type CacheOptions = {
+  /**
+   * The directory, relative to `root`.
+   * @default "node_modules/.cache/svelte-bun"
+   */
+  dir?: string;
+  /**
+   * How long an entry stays unread before a run removes it: a number,
+   * then `s`, `m`, `h` or `d`.
+   * @default "7d"
+   */
+  maxAge?: `${number}${"s" | "m" | "h" | "d"}`;
+};
+
+type CacheValue = boolean | string | CacheOptions;
+
+type CacheSettings = { dir: string; maxAgeMs: number };
 
 export type CompileCache = {
   preprocessed(key: readonly Part[]): string | undefined;
   savePreprocessed(key: readonly Part[], code: string): void;
-  compiled(key: readonly Part[]): CompiledFile | undefined;
-  saveCompiled(key: readonly Part[], file: CompiledFile): void;
+  compiled(key: readonly Part[]): CompiledComponent | undefined;
+  saveCompiled(key: readonly Part[], file: CompiledComponent): void;
 };
 
+const DEFAULT_DIR = "node_modules/.cache/svelte-bun";
+const DAY_MS = 24 * 60 * 60 * 1000;
+// GitHub Actions evicts a cache unread for 7 days; an entry here lasts as
+// long, so a CI cache that's saved after every run stays the size of a
+// week's components.
+const DEFAULT_MAX_AGE_MS = 7 * DAY_MS;
+const DURATION = /^(\d+(?:\.\d+)?)([smhd])$/;
+const UNIT_MS = new Map([
+  ["s", 1000],
+  ["m", 60 * 1000],
+  ["h", 60 * 60 * 1000],
+  ["d", DAY_MS],
+]);
+// Bumped when an entry's shape changes, so an older entry misses instead
+// of reading as the new shape.
+const ENTRY_FORMAT = 2;
+// Only the cache's own files are pruned, so a `cache` that names a
+// shared directory loses nothing else: entries, and the temporary files
+// of writes a crash left.
+const ENTRY_FILE = /^[0-9a-f]{64}\.json(?:\.\d+\.tmp)?$/;
+// Its mtime is when the last scan for unread entries ran. Under
+// `bun test --isolate` every test file opens the cache, so a scan runs
+// at most once a day, or once each maxAge if that's shorter.
+const PRUNED_MARKER = ".svelte-bun-pruned";
+
+function isCacheOptions(value: unknown): value is CacheOptions {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  return Object.entries(value).every(
+    ([key, field]) =>
+      (key === "dir" || key === "maxAge") &&
+      (field === undefined || typeof field === "string"),
+  );
+}
+
+function parseDuration(value: string, label: string): number {
+  const match = DURATION.exec(value);
+  const unitMs = UNIT_MS.get(match?.[2] ?? "");
+  if (!match || unitMs === undefined) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `${label}.maxAge is ${JSON.stringify(value)}: make it a duration such as "7d" or "12h"`,
+    );
+  }
+  return Number(match[1]) * unitMs;
+}
+
+// The value as given, once it's checked, so api.options can report it,
+// and what it sets: undefined settings for a cache that's off. `label`
+// names where the value came from, for the error.
+export function parseCacheOption(
+  value: unknown,
+  label: string,
+  root: string,
+): { value: CacheValue; settings: CacheSettings | undefined } {
+  if (value === false) return { value, settings: undefined };
+  if (value === true) {
+    const settings = {
+      dir: join(root, DEFAULT_DIR),
+      maxAgeMs: DEFAULT_MAX_AGE_MS,
+    };
+    return { value, settings };
+  }
+  if (typeof value === "string") {
+    const settings = {
+      dir: resolve(root, value),
+      maxAgeMs: DEFAULT_MAX_AGE_MS,
+    };
+    return { value, settings };
+  }
+  if (!isCacheOptions(value)) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `${label} is ${JSON.stringify(value) ?? String(value)}: make it true, false, a directory, or { dir, maxAge }`,
+    );
+  }
+  const maxAgeMs =
+    value.maxAge === undefined
+      ? DEFAULT_MAX_AGE_MS
+      : parseDuration(value.maxAge, label);
+  return {
+    value,
+    settings: { dir: resolve(root, value.dir ?? DEFAULT_DIR), maxAgeMs },
+  };
+}
+
 // What decides a preprocessor's output beyond the file: the config that
-// names the preprocessors, and the lockfile that pins their versions,
-// since the functions themselves can't be hashed.
+// names the preprocessors, the TypeScript config a TypeScript
+// preprocessor reads, and the lockfile that pins their versions, since
+// the functions themselves can't be hashed.
 const SALT_FILES = [
   "svelte.config.js",
   "svelte.config.mjs",
   "svelte.config.ts",
+  "tsconfig.json",
+  "jsconfig.json",
   "bun.lock",
   "bun.lockb",
   "package-lock.json",
@@ -56,26 +175,105 @@ export function preprocessSalt(root: string): string {
   );
 }
 
-function isCompiled(value: unknown): value is CompiledFile {
+function isWarning(value: unknown): value is CompileWarning {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    typeof value.code === "string" &&
+    "message" in value &&
+    typeof value.message === "string" &&
+    "filename" in value &&
+    typeof value.filename === "string"
+  );
+}
+
+function isCompiled(value: unknown): value is CompiledComponent {
   return (
     typeof value === "object" &&
     value !== null &&
     "js" in value &&
     typeof value.js === "string" &&
     "warnings" in value &&
-    Array.isArray(value.warnings)
+    Array.isArray(value.warnings) &&
+    value.warnings.every(isWarning)
   );
 }
 
+// A failure to stat or remove a file is another process's prune or
+// write, so it's skipped: it costs at most a miss.
+function pruneUnread(dir: string, maxAgeMs: number): void {
+  const now = nowMs();
+  const marker = join(dir, PRUNED_MARKER);
+  try {
+    const sinceMs = now - statSync(marker).mtimeMs;
+    if (sinceMs < Math.min(maxAgeMs, DAY_MS)) return;
+  } catch {
+    // Never pruned.
+  }
+  try {
+    writeFileSync(marker, "");
+    for (const name of readdirSync(dir)) {
+      if (!ENTRY_FILE.test(name)) continue;
+      const path = join(dir, name);
+      try {
+        if (now - statSync(path).mtimeMs > maxAgeMs) unlinkSync(path);
+      } catch {
+        // Gone already.
+      }
+    }
+  } catch {
+    // A cache that can't be pruned only grows.
+  }
+}
+
 // One file per entry, so builds can share the folder; a broken entry is
-// a miss.
-export function createCompileCache(dir: string): CompileCache {
-  mkdirSync(dir, { recursive: true });
-  const read = (name: string): unknown => {
+// a miss. undefined where the directory can't be made, as on a read-only
+// checkout: there's no cache then, and no error.
+export function createCompileCache({
+  dir,
+  maxAgeMs,
+}: CacheSettings): CompileCache | undefined {
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    return undefined;
+  }
+  pruneUnread(dir, maxAgeMs);
+  // A hit sets the entry's mtime, so a prune keeps what runs still read.
+  // perf: only once the mtime is a day old, or a seventh of maxAge if
+  // that's shorter, since the write costs what the read does: 17 µs on
+  // a 21 µs hit, Bun 1.4.6, Apple M2.
+  const refreshAfterMs = Math.min(maxAgeMs / 7, DAY_MS);
+  const refresh = (fd: number) => {
     try {
-      return JSON.parse(readFileSync(join(dir, name), "utf8"));
+      const now = nowMs();
+      if (now - fstatSync(fd).mtimeMs > refreshAfterMs) {
+        futimesSync(fd, now / 1000, now / 1000);
+      }
+    } catch {
+      // Read-only, as a checked-out cache can be: it ages out sooner.
+    }
+  };
+  const read = <T>(
+    name: string,
+    isValid: (value: unknown) => value is T,
+  ): T | undefined => {
+    let fd: number;
+    try {
+      fd = openSync(join(dir, name), "r");
     } catch {
       return undefined;
+    }
+    try {
+      const value: unknown = JSON.parse(readFileSync(fd, "utf8"));
+      if (!isValid(value)) return undefined;
+      refresh(fd);
+      return value;
+    } catch {
+      return undefined;
+    } finally {
+      closeSync(fd);
     }
   };
   // Written beside its name and renamed into place, so a build that
@@ -91,18 +289,18 @@ export function createCompileCache(dir: string): CompileCache {
     }
   };
   const named = (level: string, key: readonly Part[]) =>
-    `${hashOf([pkg.version, level, ...key])}.json`;
+    `${hashOf([ENTRY_FORMAT, pkg.version, level, ...key])}.json`;
+  const isString = (value: unknown): value is string =>
+    typeof value === "string";
   return {
     preprocessed(key) {
-      const value = read(named("preprocess", key));
-      return typeof value === "string" ? value : undefined;
+      return read(named("preprocess", key), isString);
     },
     savePreprocessed(key, code) {
       write(named("preprocess", key), code);
     },
     compiled(key) {
-      const value = read(named("compile", key));
-      return isCompiled(value) ? value : undefined;
+      return read(named("compile", key), isCompiled);
     },
     saveCompiled(key, file) {
       write(named("compile", key), file);

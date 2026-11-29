@@ -24,3 +24,8 @@ export function hasDom(): boolean {
 export function entryFile(): string {
   return Bun.main;
 }
+
+export function nowMs(): number {
+  // eslint-disable-next-line no-restricted-properties -- the one clock reader
+  return Date.now();
+}

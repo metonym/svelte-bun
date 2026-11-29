@@ -6,12 +6,16 @@ import type { BunPlugin, OnLoadArgs } from "bun";
 
 import { type BarrelCache, rewriteBarrelImports } from "./barrel.ts";
 import {
+  type CacheOptions,
   type CompileCache,
   createCompileCache,
+  parseCacheOption,
   preprocessSalt,
 } from "./cache.ts";
 import {
-  compileFile,
+  compileComponent,
+  type CompileWarning,
+  formatWarning,
   type Side,
   type SvelteCompiler,
   toSvelteMajor,
@@ -32,6 +36,8 @@ import {
   resolveSvelte,
   type SvelteRoots,
 } from "./resolve.ts";
+
+export type { CacheOptions } from "./cache.ts";
 
 /**
  * Compiler options for one file, given its path, its preprocessed source,
@@ -54,7 +60,7 @@ export type ResolvedSvelteOptions = {
   readonly compilerOptions: Readonly<Record<string, unknown>> | undefined;
   readonly css: "external" | "injected";
   readonly conditions: readonly string[];
-  readonly cache: boolean | string;
+  readonly cache: boolean | string | CacheOptions;
   readonly cacheKey:
     ((path: string, source: string) => string | undefined) | undefined;
   readonly dynamicCompileOptions: DynamicCompileOptions | undefined;
@@ -122,7 +128,11 @@ export type SvelteBunOptions = {
    * @default ["svelte"]
    */
   conditions?: readonly string[];
-  /** @default prints each warning, except under node_modules */
+  /**
+   * @default svelte.config.js's `onwarn(warning, defaultHandler)`, as
+   * vite-plugin-svelte calls it; else prints each warning, except
+   * under node_modules
+   */
   onwarn?: (warning: string, path: string) => void;
   /**
    * Source to compile instead of the file's, before preprocessing, as
@@ -131,12 +141,14 @@ export type SvelteBunOptions = {
   load?: (path: string) => { code: string } | string | undefined;
   /**
    * Keep each component's preprocessed and compiled output on disk, so a
-   * warm `Bun.build` skips both; `true` for
-   * `node_modules/.cache/svelte-bun` under `root`, or a directory. The
-   * dev server keeps its own cache in memory.
-   * @default false
+   * warm build or test run skips both: `true` for
+   * `node_modules/.cache/svelte-bun` under `root`, a directory, or
+   * `{ dir, maxAge }`. An entry unread for `maxAge`, 7 days unless set,
+   * is removed. The dev server keeps its own cache in memory.
+   * @default svelte.config.js's `svelteBun.cache`; else on in Bun's
+   * runtime, as `svelte-bun/register` runs, and off in `Bun.build`
    */
-  cache?: boolean | string;
+  cache?: boolean | string | CacheOptions;
   /**
    * Inputs from outside the file that change its preprocessed output,
    * such as the source of files a preprocessor inlines, as one string.
@@ -144,11 +156,20 @@ export type SvelteBunOptions = {
   cacheKey?: (path: string, source: string) => string | undefined;
 };
 
+// As vite-plugin-svelte calls it, so one config serves both: the
+// warning, and the handler that prints it.
+type ConfigOnwarn = (
+  warning: CompileWarning,
+  defaultHandler: (warning?: unknown) => void,
+) => void;
+
 type Config = {
   preprocess?: unknown;
   extensions?: readonly string[];
   compilerOptions?: Readonly<Record<string, unknown>>;
   dynamicCompileOptions?: DynamicCompileOptions;
+  onwarn?: ConfigOnwarn;
+  cache?: ReturnType<typeof parseCacheOption>;
 };
 
 type Setup = {
@@ -183,6 +204,7 @@ const CONFIG_FILES = [
   "svelte.config.mjs",
   "svelte.config.ts",
 ];
+const SVELTE_BUN_KEYS = new Set(["cache"]);
 
 function parseConfig(module: unknown, file: string): Config {
   const config =
@@ -235,7 +257,46 @@ function parseConfig(module: unknown, file: string): Config {
       return isRecord(result) ? result : undefined;
     };
   }
+  if ("onwarn" in config) {
+    const onwarn = config.onwarn;
+    if (typeof onwarn !== "function") {
+      throw new SvelteBunError(
+        "SB_CONFIG_INVALID",
+        `svelte-bun config: ${basename(file)}: onwarn is ${String(onwarn)}: make it a function`,
+      );
+    }
+    parsed.onwarn = (warning, defaultHandler) => {
+      Reflect.apply(onwarn, undefined, [warning, defaultHandler]);
+    };
+  }
+  // svelte-bun's own keys, under its name, as vite-plugin-svelte's are
+  // under vitePlugin, so none clashes with a key Svelte reads.
+  const own: unknown = "svelteBun" in config ? config.svelteBun : undefined;
+  const cache = own === undefined ? undefined : parseOwnKeys(own, file);
+  if (cache !== undefined) parsed.cache = cache;
   return parsed;
+}
+
+function parseOwnKeys(own: unknown, file: string): Config["cache"] {
+  const label = `svelte-bun config: ${basename(file)}: svelteBun`;
+  if (!isRecord(own)) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `${label} is ${String(own)}: make it an object such as { cache: true }`,
+    );
+  }
+  const unknownKeys = Object.keys(own).filter(
+    (key) => !SVELTE_BUN_KEYS.has(key),
+  );
+  if (unknownKeys.length > 0) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `${label}: unknown key ${unknownKeys.map((key) => JSON.stringify(key)).join(", ")}: the one key is "cache"`,
+    );
+  }
+  return own.cache === undefined
+    ? undefined
+    : parseCacheOption(own.cache, `${label}.cache`, dirname(file));
 }
 
 // Synchronous, since onResolve is: Bun's require loads ESM too.
@@ -425,7 +486,12 @@ function declaresNodeEnvironment(file: string): boolean {
 export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   const root = options.root ?? workingDirectory();
   const production = options.production ?? productionByEnv();
-  const onwarn = options.onwarn ?? printWarning;
+  // Checked here, so a bad value fails when the plugin is made, not on
+  // the first file.
+  const optionCache =
+    options.cache === undefined
+      ? undefined
+      : parseCacheOption(options.cache, "svelte-bun: cache", root);
   const stylesheets = new Map<string, { css: string; from: string }>();
   const exportsCache: ExportsCache = new Map();
   const barrelCache: BarrelCache = new Map();
@@ -433,19 +499,43 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   // By `${side} ${kind} ${from} ${specifier}`, so each import of svelte
   // resolves once.
   const sveltePaths = new Map<string, string | undefined>();
-  let diskCache: { cache: CompileCache; salt: string } | null | undefined;
-  const cacheOf = () => {
-    if (diskCache !== undefined) return diskCache;
-    const dir =
-      typeof options.cache === "string"
-        ? resolve(root, options.cache)
-        : options.cache
-          ? join(root, "node_modules/.cache/svelte-bun")
-          : undefined;
-    diskCache = dir
-      ? { cache: createCompileCache(dir), salt: preprocessSalt(root) }
-      : null;
-    return diskCache;
+  // By whether the plugin runs at runtime, so each opens once.
+  const diskCaches = new Map<
+    boolean,
+    { cache: CompileCache; salt: string } | undefined
+  >();
+  // On by default at runtime, since `bun test --isolate` compiles each
+  // component again for every test file that imports it.
+  const cacheOf = (atRuntime: boolean) => {
+    if (!diskCaches.has(atRuntime)) {
+      const { settings } =
+        optionCache ??
+        configOf().cache ??
+        parseCacheOption(atRuntime, "svelte-bun: cache", root);
+      const cache = settings && createCompileCache(settings);
+      diskCaches.set(atRuntime, cache && { cache, salt: preprocessSalt(root) });
+    }
+    return diskCaches.get(atRuntime);
+  };
+  // The option's handler takes a string and wins; the config's takes an
+  // object, as vite-plugin-svelte gives it, so one config serves both.
+  const report = (warning: CompileWarning, path: string) => {
+    if (options.onwarn) {
+      options.onwarn(formatWarning(warning), path);
+      return;
+    }
+    const handler = configOf().onwarn;
+    if (!handler) {
+      printWarning(formatWarning(warning), path);
+      return;
+    }
+    handler({ ...warning }, (given) => {
+      const message =
+        isRecord(given) && typeof given.message === "string"
+          ? given.message
+          : warning.message;
+      printWarning(formatWarning({ ...warning, message }), path);
+    });
   };
   // A component's directory → the Svelte runtime it resolves, so each
   // directory resolves once.
@@ -549,7 +639,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         compilerOptions: options.compilerOptions ?? config.compilerOptions,
         css: options.css ?? "external",
         conditions: options.conditions ?? ["svelte"],
-        cache: options.cache ?? false,
+        cache: options.cache ?? config.cache?.value ?? false,
         cacheKey: options.cacheKey,
         dynamicCompileOptions: dynamicOf(),
         dedupe: dedupeOf(),
@@ -668,7 +758,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         let source = replaced ?? (await Bun.file(args.path).text());
         // Not in the dev server, which keeps compiled modules in memory
         // already, and whose HMR output a cache would have to key too.
-        const disk = inDevServer ? null : cacheOf();
+        const disk = inDevServer ? undefined : cacheOf(atRuntime);
         let out;
         try {
           if (preprocess !== undefined && component.test(args.path)) {
@@ -718,7 +808,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           const hit = disk?.cache.compiled(key);
           if (hit) out = hit;
           else {
-            out = compileFile(compiler, source, {
+            out = compileComponent(compiler, source, {
               filename: args.path,
               side,
               dev: !production,
@@ -736,7 +826,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             { cause },
           );
         }
-        for (const warning of out.warnings) onwarn(warning, args.path);
+        for (const warning of out.warnings) report(warning, args.path);
         let js = out.js;
         // compat: Bun's dev server re-exports Svelte's `$document` and
         // `$window` by value, before `mount` assigns them, so the client
@@ -772,15 +862,21 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       // is rewritten.
       if (production && (readSvelteMajor(root) ?? 5) >= 5) {
         // compat: Bun doesn't fold a constant imported from another
-        // module, so Svelte's `if (DEV)` branches would ship.
-        const browser = (options.side ?? "client") === "client";
-        build.onLoad({ filter: SVELTE_RUNTIME }, (args) => ({
-          contents: inlineEsmEnv(readFileSync(args.path, "utf8"), {
-            dev: false,
-            browser,
-          }),
-          loader: "js",
-        }));
+        // module, so Svelte's `if (DEV)` branches would ship. At runtime
+        // the side is the file's, as its components compile for.
+        build.onLoad({ filter: SVELTE_RUNTIME }, (args) => {
+          const side =
+            options.side ??
+            (atRuntime ? environmentSide() : undefined) ??
+            "client";
+          return {
+            contents: inlineEsmEnv(readFileSync(args.path, "utf8"), {
+              dev: false,
+              browser: side === "client",
+            }),
+            loader: "js",
+          };
+        });
       }
     },
   };
