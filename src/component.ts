@@ -180,7 +180,13 @@ function compileLegacy(
     compilerOptions: options.compilerOptions,
   });
   const result = compiler.compile(prepared.source, prepared.compileOptions);
-  const compiled = toCompiled(result, filename);
+  // Svelte 3 and 4 return the CSS they injected too, which a host would
+  // then bundle twice.
+  const { js, warnings, css } = toCompiled(result, filename);
+  const compiled: CompiledComponent =
+    css === undefined || options.css === "injected"
+      ? { js, warnings }
+      : { js, warnings, css };
   if (a11y === "legacy") return compiled;
   return {
     ...compiled,

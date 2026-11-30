@@ -136,8 +136,11 @@ export type SvelteBunOptions = {
   a11y?: "svelte5" | "legacy";
   /**
    * `"external"` writes the CSS beside the component, so its relative
-   * `@import`s resolve; `"injected"` keeps it in the JS.
-   * @default "external"
+   * `@import`s resolve; `"injected"` keeps it in the JS. It wins over a
+   * static `compilerOptions.css`; a `css` from an override,
+   * `dynamicCompileOptions` or SVELTE_BUN_COMPILER_OPTIONS wins over it
+   * for that file.
+   * @default `compilerOptions.css`, else "external"
    */
   css?: "external" | "injected";
   /**
@@ -565,6 +568,25 @@ function withoutKeys(
   return kept;
 }
 
+// Svelte 3 and 4 also take a boolean, `true` to inject, so a config
+// written for them keeps its meaning.
+function parseFileCss(
+  css: unknown,
+  path: string,
+  major: number,
+): "external" | "injected" | undefined {
+  if (css === undefined || css === "external" || css === "injected") {
+    return css;
+  }
+  if (major < 5 && typeof css === "boolean") {
+    return css ? "injected" : "external";
+  }
+  throw new SvelteBunError(
+    "SB_CONFIG_INVALID",
+    `svelte-bun: ${path}: compiler option css is ${JSON.stringify(css) ?? typeof css}: make it "external" or "injected"`,
+  );
+}
+
 function declaresNodeEnvironment(file: string): boolean {
   try {
     return NODE_ENVIRONMENT.test(readFileSync(file, "utf8"));
@@ -717,19 +739,26 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   // The more specific source merges over the static options, so
   // bunfig.toml's overrides go in order, then dynamicCompileOptions, then
   // SVELTE_BUN_COMPILER_OPTIONS, which only svelte()'s own keys outrank.
+  // `fileSetsCss` says whether one of those set `css`, which then wins
+  // over the `css` option, as the static options' doesn't.
   const fileOptionsOf = (
     filename: string,
     code: string,
-  ): Readonly<Record<string, unknown>> | undefined => {
+  ): {
+    merged: Readonly<Record<string, unknown>> | undefined;
+    fileSetsCss: boolean;
+  } => {
     const { compilerOptions } = ready();
     const envCompilerOptions = envOptionsOf();
     let merged = compilerOptions;
+    let fileSetsCss = false;
     const { overrides } = configOf();
     if (overrides.length > 0) {
       const path = fromRoot(filename).split(sep).join("/");
       for (const override of overrides) {
         if (override.globs.some((glob) => glob.match(path))) {
           merged = mergeOptions(merged ?? {}, override.compilerOptions);
+          fileSetsCss ||= Object.hasOwn(override.compilerOptions, "css");
         }
       }
     }
@@ -738,13 +767,20 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       code,
       compileOptions: merged ?? {},
     });
-    if (dynamic) merged = mergeOptions(merged ?? {}, dynamic);
-    if (!envCompilerOptions) return merged;
+    if (dynamic) {
+      merged = mergeOptions(merged ?? {}, dynamic);
+      fileSetsCss ||= Object.hasOwn(dynamic, "css");
+    }
+    if (!envCompilerOptions) return { merged, fileSetsCss };
     const own = mergeOptions(
       options.compilerOptions ?? {},
       options.dynamicCompileOptions ? (dynamic ?? {}) : {},
     );
-    return mergeOptions(merged ?? {}, withoutKeys(envCompilerOptions, own));
+    const fromEnv = withoutKeys(envCompilerOptions, own);
+    return {
+      merged: mergeOptions(merged ?? {}, fromEnv),
+      fileSetsCss: fileSetsCss || Object.hasOwn(fromEnv, "css"),
+    };
   };
   // By test file, so each file is read once; under `--isolate` each file
   // makes its own plugin, so this holds one entry.
@@ -932,7 +968,17 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
               barrelCache,
             );
           }
-          const fileOptions = fileOptionsOf(args.path, source);
+          const { merged: fileOptions, fileSetsCss } = fileOptionsOf(
+            args.path,
+            source,
+          );
+          const css = parseFileCss(
+            fileSetsCss || options.css === undefined
+              ? fileOptions?.css
+              : options.css,
+            args.path,
+            major,
+          );
           const hmr = !production && inDevServer && devServerHmr(args);
           const a11y = a11yOf();
           const key = [
@@ -942,7 +988,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             side,
             !production,
             hmr,
-            options.css,
+            css,
             a11y,
             compilerKey(fileOptions),
           ];
@@ -960,7 +1006,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
                 dev: !production,
                 // Only the dev server provides `import.meta.hot`.
                 hmr,
-                ...(options.css ? { css: options.css } : {}),
+                ...(css ? { css } : {}),
                 ...(fileOptions ? { compilerOptions: fileOptions } : {}),
               },
               a11y,
@@ -970,6 +1016,10 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             reported = out.warnings;
           }
         } catch (cause) {
+          // A file's options are the setup's, not Svelte's, to fix.
+          if (cause instanceof SvelteBunError && cause.kind === "setup") {
+            throw cause;
+          }
           throw new SvelteBunError(
             "SB_COMPILE_FAILED",
             `svelte-bun: ${args.path}: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -1010,18 +1060,20 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
 
       // Svelte 3's and 4's runtimes import no esm-env, so only 5's
       // is rewritten.
-      if (production && (readSvelteMajor(root) ?? 5) >= 5) {
+      if ((readSvelteMajor(root) ?? 5) >= 5) {
         // compat: Bun doesn't fold a constant imported from another
-        // module, so Svelte's `if (DEV)` branches would ship. At runtime
-        // the side is the file's, as its components compile for.
+        // module, so Svelte's `if (DEV)` branches would ship; and without
+        // the `development` condition, as at runtime, esm-env's DEV reads
+        // NODE_ENV, not the compile's `dev`. The side is its components'.
         build.onLoad({ filter: SVELTE_RUNTIME }, (args) => {
           const side =
             options.side ??
+            devServerSide(args) ??
             (atRuntime ? environmentSide() : undefined) ??
             "client";
           return {
             contents: inlineEsmEnv(readFileSync(args.path, "utf8"), {
-              dev: false,
+              dev: !production,
               browser: side === "client",
             }),
             loader: "js",

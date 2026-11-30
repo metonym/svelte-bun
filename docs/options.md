@@ -18,14 +18,14 @@ await Bun.build({
 | Option            | Sets                                                                                                                       | Default                                       |
 | :---------------- | :------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
 | `root`            | where `svelte.config.js`, `bunfig.toml` and `svelte` resolve from                                                          | the working directory                         |
-| `production`      | no development checks or HMR, Svelte's dev-only runtime code dropped, and `process.env.NODE_ENV` defined as `"production"` | `NODE_ENV === "production"`                   |
+| `production`      | no development checks or HMR, Svelte's dev-only runtime code dropped, and `process.env.NODE_ENV` defined as `"production"`; off, Svelte's runtime runs in dev mode, whatever `NODE_ENV` says | `NODE_ENV === "production"`                   |
 | `side`            | `"client"` or `"server"` output                                                                                            | what the dev server asks for; at runtime, [the environment's](#the-side-at-runtime); else `"client"` |
 | `preprocess`      | Svelte preprocessors                                                                                                       | `svelte.config.js`'s                          |
 | `extensions`      | the file extensions compiled as components, such as `".md"` for pages a preprocessor turns into components                    | `svelte.config.js`'s, else `[".svelte"]`      |
 | `compilerOptions` | passed to Svelte's `compile()`                                                                                             | `svelte.config.js`'s                          |
 | `dynamicCompileOptions` | a function of the file that returns compiler options for it, merged over `compilerOptions` and `bunfig.toml`'s overrides | `svelte.config.js`'s `vitePlugin.dynamicCompileOptions` |
 | `dedupe`          | `svelte` and `svelte/*` resolve from `root`, whoever imports them                                                         | `true` on Svelte 3 and 4, `false` on 5        |
-| `css`             | `"external"`: a stylesheet beside the component; `"injected"`: in the JS                                                   | `"external"`                                  |
+| `css`             | `"external"`: a stylesheet beside the component; `"injected"`: in the JS; a file's [own `css`](#css) wins for it | `compilerOptions.css`, else `"external"`   |
 | `conditions`      | export conditions packages resolve through, the first match winning                                                        | `["svelte"]`                                  |
 | `onwarn`          | what to do with each Svelte warning, `file:line:column message`                                                            | `svelte.config.js`'s `onwarn`; else print it, except under `node_modules` |
 | `load`            | the source to compile in place of a file's own                                                                             | none                                          |
@@ -139,6 +139,10 @@ Where one setting is set twice, the first of these wins:
 Compiler options also layer within a file:
 an override and `dynamicCompileOptions` merge over the static
 `compilerOptions`, wherever those come from.
+`css` layers too: the `css` option wins over a static
+`compilerOptions.css`, and a `css` from an override,
+`dynamicCompileOptions` or `SVELTE_BUN_COMPILER_OPTIONS` wins over both,
+for its file.
 
 ## `extensions`
 
@@ -251,6 +255,8 @@ and its compiler options so far: the static `compilerOptions` with any
 Its result merges over those key by key,
 nested objects such as `experimental` included,
 and is part of the compile cache's key.
+A `css` it returns sets that file's [`css`](#css),
+over the `css` option.
 In `svelte.config.js` it goes where vite-plugin-svelte reads it,
 so one config serves both:
 
@@ -282,6 +288,36 @@ With `"external"`, a component's CSS becomes a stylesheet next to it,
 a relative `@import` in the component's `<style>` resolves from the
 component's directory.
 `"injected"` puts the CSS in the component's JavaScript instead.
+
+The `css` option wins over a static `compilerOptions.css`,
+as `svelte.config.js`'s, and stands for every file.
+A `css` from a `bunfig.toml` override,
+`dynamicCompileOptions` or `SVELTE_BUN_COMPILER_OPTIONS` wins over both
+for its file, so one build can inject some components' CSS
+and write the others':
+
+```ts
+// build.ts
+import { svelte } from "svelte-bun";
+
+await Bun.build({
+  entrypoints: ["index.html"],
+  outdir: "dist",
+  plugins: [
+    svelte({
+      dynamicCompileOptions: ({ filename }) =>
+        filename.includes("/widgets/") ? { css: "injected" } : undefined,
+    }),
+  ],
+});
+```
+
+A file whose `css` is `"injected"` gets no `.css` import,
+on Svelte 3 and 4 too.
+On 3 and 4, a config's `css: true` means `"injected"`
+and `false` means `"external"`, as those versions read them.
+Any other `css` fails the build with `SB_CONFIG_INVALID`,
+naming the file.
 
 ## Library barrels
 
@@ -518,9 +554,11 @@ bun test --isolate --environment jsdom
 Under `--isolate` or `--parallel`, Bun runs the preload again for each
 test file, so each file compiles on its own; without either,
 the first file's environment holds for the run.
-With `production` on, as `NODE_ENV=production bun test` sets it,
 Svelte's own runtime follows the file's side too:
 a node file gets the server build of the helpers its components call.
+It follows `production` as well: with `production: false`,
+the runtime runs in dev mode, as its components compile,
+with `NODE_ENV` unset or `"production"`.
 A `side` passed to `svelte()` in a preload of your own wins.
 
 ## Custom renderers
