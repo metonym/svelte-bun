@@ -981,9 +981,13 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           );
           const hmr = !production && inDevServer && devServerHmr(args);
           const a11y = a11yOf();
+          // Svelte names the file relative to the working directory in
+          // a dev compile, and Svelte 5 hashes that name for the scoped
+          // CSS classes, so a start from another directory misses.
           const key = [
             args.path,
             source,
+            workingDirectory(),
             compiler.VERSION,
             side,
             !production,
