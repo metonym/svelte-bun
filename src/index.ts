@@ -165,10 +165,10 @@ export type SvelteBunOptions = {
    * warm build or test run skips both: `true` for
    * `node_modules/.cache/svelte-bun` under `root`, a directory, or
    * `{ dir, maxAge }`. An entry unread for `maxAge`, 7 days unless set,
-   * is removed. The dev server keeps its own cache in memory.
+   * is removed.
    * @default svelte.config.js's `svelteBun.cache`, then bunfig.toml's
-   * `[svelte-bun]` cache; else on in Bun's runtime, as
-   * `svelte-bun/register` runs, and off in `Bun.build`
+   * `[svelte-bun]` cache; else on in Bun's dev server and in Bun's
+   * runtime, as `svelte-bun/register` runs, and off in `Bun.build`
    */
   cache?: boolean | string | CacheOptions;
   /**
@@ -617,23 +617,29 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   // By `${side} ${kind} ${from} ${specifier}`, so each import of svelte
   // resolves once.
   const sveltePaths = new Map<string, string | undefined>();
-  // By whether the plugin runs at runtime, so each opens once.
+  // By whether the cache is on by default where the plugin runs, so
+  // each opens once.
   const diskCaches = new Map<
     boolean,
     { cache: CompileCache; salt: string } | undefined
   >();
-  // On by default at runtime, since `bun test --isolate` compiles each
-  // component again for every test file that imports it.
-  const cacheOf = (atRuntime: boolean) => {
-    if (!diskCaches.has(atRuntime)) {
+  // On by default in the two dev loops: at runtime, since `bun test
+  // --isolate` compiles each component again for every test file that
+  // imports it, and in the dev server, which compiles every component
+  // again on each start.
+  const cacheOf = (onByDefault: boolean) => {
+    if (!diskCaches.has(onByDefault)) {
       const { settings } =
         optionCache ??
         configOf().cache ??
-        parseCacheOption(atRuntime, "svelte-bun: cache", root);
+        parseCacheOption(onByDefault, "svelte-bun: cache", root);
       const cache = settings && createCompileCache(settings);
-      diskCaches.set(atRuntime, cache && { cache, salt: preprocessSalt(root) });
+      diskCaches.set(
+        onByDefault,
+        cache && { cache, salt: preprocessSalt(root) },
+      );
     }
-    return diskCaches.get(atRuntime);
+    return diskCaches.get(onByDefault);
   };
   // The option's handler takes a string and wins; the config's takes an
   // object, as vite-plugin-svelte gives it, so one config serves both.
@@ -937,9 +943,9 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         const loaded = options.load?.(args.path);
         const replaced = typeof loaded === "string" ? loaded : loaded?.code;
         let source = replaced ?? (await Bun.file(args.path).text());
-        // Not in the dev server, which keeps compiled modules in memory
-        // already, and whose HMR output a cache would have to key too.
-        const disk = inDevServer ? undefined : cacheOf(atRuntime);
+        // A hot update reads the edited source, so it misses and writes
+        // the new output: an edit never serves the old one.
+        const disk = cacheOf(atRuntime || inDevServer);
         let out;
         let reported: readonly CompileWarning[];
         try {

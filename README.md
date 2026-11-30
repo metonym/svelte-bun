@@ -38,6 +38,8 @@ bun index.html
 
 Bun's dev server serves `index.html`,
 compiling each `.svelte` file it reaches, with hot updates.
+It keeps each compile in `node_modules/.cache/svelte-bun`,
+so the next start reads it rather than compiling again.
 Options come from `svelte.config.js`, since bunfig can't pass any:
 
 ```js
@@ -60,7 +62,7 @@ marked `@vitest-environment node`:
 preload = ["svelte-bun/register"]
 ```
 
-The preload keeps each compile in `node_modules/.cache/svelte-bun`,
+The preload reads and writes the same cache,
 so under `bun test --isolate` a component compiles once,
 not once per test file that imports it.
 An entry is keyed by the component's source, its compiler options,

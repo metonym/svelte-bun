@@ -30,7 +30,7 @@ await Bun.build({
 | `onwarn`          | what to do with each Svelte warning, `file:line:column message`                                                            | `svelte.config.js`'s `onwarn`; else print it, except under `node_modules` |
 | `load`            | the source to compile in place of a file's own                                                                             | none                                          |
 | `a11y`            | on Svelte 3 and 4, `"svelte5"` drops the [a11y warnings Svelte 5 skips](#svelte-3-and-4) on an element with a spread attribute; `"legacy"` keeps them | `svelte.config.js`'s `svelteBun.a11y`, then `bunfig.toml`'s; else `"svelte5"` |
-| `cache`           | keep each component's preprocessed and compiled output on disk: `true`, a directory, or `{ dir, maxAge }`                  | `svelte.config.js`'s `svelteBun.cache`, then `bunfig.toml`'s; else on in Bun's runtime, off in `Bun.build` |
+| `cache`           | keep each component's preprocessed and compiled output on disk: `true`, a directory, or `{ dir, maxAge }`                  | `svelte.config.js`'s `svelteBun.cache`, then `bunfig.toml`'s; else on in Bun's dev server and runtime, off in `Bun.build` |
 | `cacheKey`        | inputs from outside a file that change its preprocessed output                                                             | none                                          |
 
 ## `svelte.config.js`
@@ -381,10 +381,13 @@ and under `--parallel` once a worker.
 A process notes what it reported in a `.reported-<pid>-<start>` file in
 the cache directory.
 
-In Bun's runtime, as `svelte-bun/register` runs under `bun test`
-and `bun run`, the cache is on unless `cache` or `svelteBun.cache` sets
-it off: under `bun test --isolate`, each test file compiles again every
-component it imports, and a hit skips that.
+In the two dev loops, the cache is on unless `cache`
+or `svelteBun.cache` sets it off.
+Bun's dev server compiles every component again on each start;
+in Bun's runtime, as `svelte-bun/register` runs under `bun test`
+and `bun run`, each test file under `bun test --isolate` compiles again
+every component it imports.
+A hit skips both.
 `Bun.build` keeps it off unless asked.
 No environment variable decides it, `NODE_ENV` and `CI` included.
 
@@ -399,10 +402,11 @@ rather than reading a stale entry:
   `pnpm-lock.yaml` and `yarn.lock`, since the preprocessors are
   functions svelte-bun can't read.
 - **Compiled**: the path, the source after preprocessing,
+  the working directory, which Svelte names the file relative to,
   the Svelte and svelte-bun versions,
   `compilerOptions` with the file's overrides,
   `dynamicCompileOptions` and `SVELTE_BUN_COMPILER_OPTIONS` merged in,
-  the side, production, and `css`.
+  the side, production, hot updates, and `css`.
 
 A preprocessor whose output depends on any other file,
 as one that inlines another file's source does,
@@ -444,8 +448,14 @@ await Bun.build({
 });
 ```
 
-The dev server doesn't use the cache:
-it keeps compiled modules in memory, and its output has HMR.
+In the dev server, a hot update compiles the edited source,
+which misses, and writes its entry, so the next start reads the edit.
+Its entries carry Svelte's hot-update code, so a build never reads them,
+nor the dev server a build's.
+On 300 components, the dev server's first page took 446 ms without a
+cache, 575 ms filling an empty one, and 142 ms from a warm one,
+medians of 15 on Bun 1.4.6.
+
 A directory that can't be created, as on a read-only checkout,
 means no cache, and no error.
 
