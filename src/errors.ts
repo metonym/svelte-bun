@@ -5,10 +5,11 @@ export type SvelteBunErrorKind = "setup" | "compile" | "other";
 export type SvelteBunErrorCode =
   /** `svelte` doesn't resolve from `root`. */
   | "SB_SVELTE_MISSING"
-  /** `svelte.config.js` threw while loading. */
+  /** `svelte.config.js` threw while loading, or bunfig.toml isn't TOML. */
   | "SB_CONFIG_UNREADABLE"
   /**
-   * A `svelte.config.js` value, or the `cache` option, isn't one
+   * A value in `svelte.config.js`, in bunfig.toml's `[svelte-bun]`, in
+   * `SVELTE_BUN_COMPILER_OPTIONS`, or the `cache` option, isn't one
    * svelte-bun takes.
    */
   | "SB_CONFIG_INVALID"

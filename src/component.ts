@@ -3,6 +3,18 @@ import type * as Legacy from "./legacy.ts";
 
 export type Side = "client" | "server";
 
+// Which a11y warnings Svelte 3 and 4 report: those Svelte 5 would, or
+// all of their own.
+export type A11yMode = "svelte5" | "legacy";
+
+export function parseA11yMode(value: unknown, label: string): A11yMode {
+  if (value === "svelte5" || value === "legacy") return value;
+  throw new SvelteBunError(
+    "SB_CONFIG_INVALID",
+    `${label} is ${JSON.stringify(value) ?? String(value)}: make it "svelte5" or "legacy"`,
+  );
+}
+
 /** The parts of `svelte/compiler` svelte-bun calls, from Svelte 3 on. */
 export type SvelteCompiler = {
   /** Svelte's version; its major decides how a file compiles. */
@@ -14,6 +26,8 @@ export type SvelteCompiler = {
     js: { code: string };
     css: { code: string } | null;
     warnings: readonly SvelteWarning[];
+    /** The parsed template, which Svelte 3 and 4 return. */
+    ast?: unknown;
   };
   /** Svelte 5's, for rune modules; Svelte 3 and 4 have none. */
   compileModule?(
@@ -149,6 +163,7 @@ function compileLegacy(
   major: number,
   source: string,
   options: CompileFileOptions,
+  a11y: A11yMode,
 ): CompiledComponent {
   const { filename } = options;
   if (isRuneModule(filename)) {
@@ -164,21 +179,26 @@ function compileLegacy(
     css: options.css ?? "external",
     compilerOptions: options.compilerOptions,
   });
-  return toCompiled(
-    compiler.compile(prepared.source, prepared.compileOptions),
-    filename,
-  );
+  const result = compiler.compile(prepared.source, prepared.compileOptions);
+  const compiled = toCompiled(result, filename);
+  if (a11y === "legacy") return compiled;
+  return {
+    ...compiled,
+    warnings: legacy.dropSkippedOnSpread(compiled.warnings, result.ast),
+  };
 }
 
 // compileFile's work, with each warning as data, so the plugin can keep
-// it in the cache and hand it to svelte.config.js's onwarn.
+// it in the cache and hand it to svelte.config.js's onwarn. compileFile
+// keeps every Svelte 3 and 4 warning: only the plugin takes `a11y`.
 export function compileComponent(
   compiler: SvelteCompiler,
   source: string,
   options: CompileFileOptions,
+  a11y: A11yMode = "legacy",
 ): CompiledComponent {
   const major = toSvelteMajor(compiler);
-  if (major < 5) return compileLegacy(compiler, major, source, options);
+  if (major < 5) return compileLegacy(compiler, major, source, options, a11y);
   const { filename, side, dev = false, hmr = false } = options;
   const shared = { ...options.compilerOptions, filename, generate: side, dev };
   if (isRuneModule(filename)) {

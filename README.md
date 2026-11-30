@@ -70,6 +70,9 @@ and one unread for 7 days is removed;
 a preprocessor that reads other files names them in `cacheKey`.
 `svelteBun: { cache: false }` in `svelte.config.js` turns it off;
 `onwarn` there takes each warning as it does under Vite.
+A project with no `svelte.config.js` sets the cache,
+and compiler options for the files a glob matches,
+under `[svelte-bun]` in `bunfig.toml`.
 
 ## From code
 

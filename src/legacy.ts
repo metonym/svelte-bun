@@ -89,3 +89,92 @@ export function toLegacyCompile(
     },
   };
 }
+
+// spec: Svelte 5's check_element skips these on an element with a spread
+// attribute, whose props may supply what each looks for; 3 and 4 run
+// them, so a component that forwards `$$restProps` warns there alone.
+// Two are 4's only, and 5's a11y_consider_explicit_label has no
+// older code.
+const SKIPPED_ON_SPREAD = new Set([
+  "a11y-aria-activedescendant-has-tabindex",
+  "a11y-click-events-have-key-events",
+  "a11y-img-redundant-alt",
+  "a11y-interactive-supports-focus",
+  "a11y-label-has-associated-control",
+  "a11y-media-has-caption",
+  "a11y-missing-attribute",
+  "a11y-missing-content",
+  "a11y-mouse-events-have-key-events",
+  "a11y-no-interactive-element-to-noninteractive-role",
+  "a11y-no-noninteractive-element-interactions",
+  "a11y-no-noninteractive-element-to-interactive-role",
+  "a11y-no-static-element-interactions",
+  "a11y-role-has-required-aria-props",
+]);
+// Only where 3's and 4's template nodes keep child nodes, so a search
+// never walks into a script's or an attribute's expressions.
+const CHILD_KEYS = ["children", "else", "pending", "then", "catch"];
+
+function containsOffset(node: unknown, offset: number): node is object {
+  if (typeof node !== "object" || node === null) return false;
+  const start: unknown = Reflect.get(node, "start");
+  const end: unknown = Reflect.get(node, "end");
+  return (
+    typeof start === "number" &&
+    typeof end === "number" &&
+    start <= offset &&
+    offset < end
+  );
+}
+
+function childAt(node: object, offset: number): object | undefined {
+  for (const key of CHILD_KEYS) {
+    const value: unknown = Reflect.get(node, key);
+    const children: unknown[] = Array.isArray(value) ? value : [value];
+    const child = children.find((c) => containsOffset(c, offset));
+    if (child) return child;
+  }
+  return undefined;
+}
+
+// The innermost node at the offset, since a warning on an attribute
+// starts inside its element's tag, not at the element.
+function isSpreadElementAt(html: unknown, offset: number): boolean {
+  if (typeof html !== "object" || html === null) return false;
+  let node: object = html;
+  for (
+    let child = childAt(node, offset);
+    child;
+    child = childAt(node, offset)
+  ) {
+    node = child;
+  }
+  const attributes: unknown = Reflect.get(node, "attributes");
+  return (
+    Reflect.get(node, "type") === "Element" &&
+    Array.isArray(attributes) &&
+    attributes.some(
+      (attribute: unknown) =>
+        typeof attribute === "object" &&
+        attribute !== null &&
+        Reflect.get(attribute, "type") === "Spread",
+    )
+  );
+}
+
+export function dropSkippedOnSpread<
+  W extends { code: string; start?: { character?: number } },
+>(warnings: readonly W[], ast: unknown): W[] {
+  const html: unknown =
+    typeof ast === "object" && ast !== null
+      ? Reflect.get(ast, "html")
+      : undefined;
+  return warnings.filter((warning) => {
+    const offset = warning.start?.character;
+    return (
+      offset === undefined ||
+      !SKIPPED_ON_SPREAD.has(warning.code) ||
+      !isSpreadElementAt(html, offset)
+    );
+  });
+}

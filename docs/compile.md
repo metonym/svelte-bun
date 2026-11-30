@@ -46,6 +46,8 @@ a `<script lang="ts">` has its types stripped, as Svelte 5 does itself,
 a `<!-- svelte-ignore -->` code in Svelte 5's spelling silences the same
 warning ([Options](options.md#svelte-3-and-4)), and a `.svelte.js` file,
 plain script before runes, comes back as is.
+Every warning 3 or 4 gives comes back;
+the plugin's `a11y` option drops the ones Svelte 5 skips.
 
 ## `scanImports`
 

@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -15,8 +16,12 @@ import {
 import { join, resolve } from "node:path";
 
 import pkg from "../package.json" with { type: "json" };
-import type { CompiledComponent, CompileWarning } from "./component.ts";
-import { nowMs } from "./env.ts";
+import {
+  type CompiledComponent,
+  type CompileWarning,
+  formatWarning,
+} from "./component.ts";
+import { nowMs, processStartMs } from "./env.ts";
 import { SvelteBunError } from "./errors.ts";
 
 // A preprocessed source, or a compiled one, on disk under a hash of
@@ -49,6 +54,8 @@ export type CompileCache = {
   savePreprocessed(key: readonly Part[], code: string): void;
   compiled(key: readonly Part[]): CompiledComponent | undefined;
   saveCompiled(key: readonly Part[], file: CompiledComponent): void;
+  // Those not marked before, so a hit reports only them.
+  markReported(warnings: readonly CompileWarning[]): CompileWarning[];
 };
 
 const DEFAULT_DIR = "node_modules/.cache/svelte-bun";
@@ -75,6 +82,12 @@ const ENTRY_FILE = /^[0-9a-f]{64}\.json(?:\.\d+\.tmp)?$/;
 // `bun test --isolate` every test file opens the cache, so a scan runs
 // at most once a day, or once each maxAge if that's shorter.
 const PRUNED_MARKER = ".svelte-bun-pruned";
+// The warnings a process has reported, one hash a line. Under `bun test
+// --isolate` each test file starts with fresh globals in the same
+// process, so a hit reports a warning once a run, not once a test file.
+// The process's start in the name means a reused process ID starts
+// empty.
+const REPORTED_MARKER = /^\.reported-(\d+)-\d+$/;
 
 function isCacheOptions(value: unknown): value is CacheOptions {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -155,6 +168,16 @@ const SALT_FILES = [
   "yarn.lock",
 ];
 
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it runs, as another user.
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+}
+
 function hashOf(parts: readonly Part[]): string {
   const hasher = new Bun.CryptoHasher("sha256");
   for (const part of parts) {
@@ -214,10 +237,15 @@ function pruneUnread(dir: string, maxAgeMs: number): void {
   try {
     writeFileSync(marker, "");
     for (const name of readdirSync(dir)) {
-      if (!ENTRY_FILE.test(name)) continue;
+      const reporter = REPORTED_MARKER.exec(name)?.[1];
+      if (!ENTRY_FILE.test(name) && reporter === undefined) continue;
       const path = join(dir, name);
       try {
-        if (now - statSync(path).mtimeMs > maxAgeMs) unlinkSync(path);
+        const stale =
+          reporter === undefined
+            ? now - statSync(path).mtimeMs > maxAgeMs
+            : !isRunning(Number(reporter));
+        if (stale) unlinkSync(path);
       } catch {
         // Gone already.
       }
@@ -292,6 +320,20 @@ export function createCompileCache({
     `${hashOf([ENTRY_FORMAT, pkg.version, level, ...key])}.json`;
   const isString = (value: unknown): value is string =>
     typeof value === "string";
+  const reportedPath = join(
+    dir,
+    `.reported-${process.pid}-${Math.trunc(processStartMs())}`,
+  );
+  let reported: Set<string> | undefined;
+  const reportedSoFar = (): Set<string> => {
+    if (reported) return reported;
+    try {
+      reported = new Set(readFileSync(reportedPath, "utf8").split("\n"));
+    } catch {
+      reported = new Set();
+    }
+    return reported;
+  };
   return {
     preprocessed(key) {
       return read(named("preprocess", key), isString);
@@ -304,6 +346,29 @@ export function createCompileCache({
     },
     saveCompiled(key, file) {
       write(named("compile", key), file);
+    },
+    markReported(warnings) {
+      if (warnings.length === 0) return [];
+      const seen = reportedSoFar();
+      const fresh: CompileWarning[] = [];
+      let lines = "";
+      for (const warning of warnings) {
+        const id = Bun.hash(
+          `${warning.code} ${formatWarning(warning)}`,
+        ).toString(36);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        fresh.push(warning);
+        lines += `${id}\n`;
+      }
+      if (lines !== "") {
+        try {
+          appendFileSync(reportedPath, lines);
+        } catch {
+          // Unwritten, a later test file reports the warning again.
+        }
+      }
+      return fresh;
     },
   };
 }

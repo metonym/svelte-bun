@@ -1,7 +1,8 @@
 # Options
 
 The options `svelte()` takes set how svelte-bun compiles;
-the bunfig entry takes none, and reads `svelte.config.js` instead.
+the bunfig entries take none, and read `svelte.config.js`
+and bunfig.toml's [`[svelte-bun]`](#bunfigtoml) instead.
 
 ```ts
 // build.ts
@@ -16,19 +17,20 @@ await Bun.build({
 
 | Option            | Sets                                                                                                                       | Default                                       |
 | :---------------- | :------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
-| `root`            | where `svelte.config.js` and `svelte` resolve from                                                                         | the working directory                         |
+| `root`            | where `svelte.config.js`, `bunfig.toml` and `svelte` resolve from                                                          | the working directory                         |
 | `production`      | no development checks or HMR, Svelte's dev-only runtime code dropped, and `process.env.NODE_ENV` defined as `"production"` | `NODE_ENV === "production"`                   |
 | `side`            | `"client"` or `"server"` output                                                                                            | what the dev server asks for; at runtime, [the environment's](#the-side-at-runtime); else `"client"` |
 | `preprocess`      | Svelte preprocessors                                                                                                       | `svelte.config.js`'s                          |
 | `extensions`      | the file extensions compiled as components, such as `".md"` for pages a preprocessor turns into components                    | `svelte.config.js`'s, else `[".svelte"]`      |
 | `compilerOptions` | passed to Svelte's `compile()`                                                                                             | `svelte.config.js`'s                          |
-| `dynamicCompileOptions` | a function of the file that returns compiler options for it, merged over `compilerOptions`                         | `svelte.config.js`'s `vitePlugin.dynamicCompileOptions` |
+| `dynamicCompileOptions` | a function of the file that returns compiler options for it, merged over `compilerOptions` and `bunfig.toml`'s overrides | `svelte.config.js`'s `vitePlugin.dynamicCompileOptions` |
 | `dedupe`          | `svelte` and `svelte/*` resolve from `root`, whoever imports them                                                         | `true` on Svelte 3 and 4, `false` on 5        |
 | `css`             | `"external"`: a stylesheet beside the component; `"injected"`: in the JS                                                   | `"external"`                                  |
 | `conditions`      | export conditions packages resolve through, the first match winning                                                        | `["svelte"]`                                  |
 | `onwarn`          | what to do with each Svelte warning, `file:line:column message`                                                            | `svelte.config.js`'s `onwarn`; else print it, except under `node_modules` |
 | `load`            | the source to compile in place of a file's own                                                                             | none                                          |
-| `cache`           | keep each component's preprocessed and compiled output on disk: `true`, a directory, or `{ dir, maxAge }`                  | `svelte.config.js`'s `svelteBun.cache`; else on in Bun's runtime, off in `Bun.build` |
+| `a11y`            | on Svelte 3 and 4, `"svelte5"` drops the [a11y warnings Svelte 5 skips](#svelte-3-and-4) on an element with a spread attribute; `"legacy"` keeps them | `svelte.config.js`'s `svelteBun.a11y`, then `bunfig.toml`'s; else `"svelte5"` |
+| `cache`           | keep each component's preprocessed and compiled output on disk: `true`, a directory, or `{ dir, maxAge }`                  | `svelte.config.js`'s `svelteBun.cache`, then `bunfig.toml`'s; else on in Bun's runtime, off in `Bun.build` |
 | `cacheKey`        | inputs from outside a file that change its preprocessed output                                                             | none                                          |
 
 ## `svelte.config.js`
@@ -37,13 +39,13 @@ svelte-bun reads the first of `svelte.config.js`,
 `.mjs` and `.ts` in `root`, and takes its `preprocess`,
 `compilerOptions`, `extensions`, `onwarn`
 and `vitePlugin.dynamicCompileOptions`, as vite-plugin-svelte does,
-and its own `svelteBun.cache`.
+and its own `svelteBun.cache` and `svelteBun.a11y`.
 An option passed to `svelte()` wins over the file.
 A config that fails to load fails the build with `SB_CONFIG_UNREADABLE`,
 and a `compilerOptions` that isn't an object,
 `extensions` that aren't a list such as `[".svelte", ".md"]`,
 an `onwarn` that isn't a function, or a `svelteBun` key other than
-`cache`, with `SB_CONFIG_INVALID`.
+`cache` and `a11y`, with `SB_CONFIG_INVALID`.
 A component that resolves another copy of Svelte than `root` does fails
 with `SB_DUPLICATE_SVELTE`, naming both:
 two runtimes on a page render nothing.
@@ -72,6 +74,71 @@ as vite-plugin-svelte gives it: `a11y_autofocus` on Svelte 5,
 `a11y-autofocus` on 3 and 4.
 An `onwarn` passed to `svelte()` takes the warning as one string,
 `file:line:column message`, and wins over the config's.
+
+## `bunfig.toml`
+
+A project with no `svelte.config.js` sets svelte-bun in the
+`bunfig.toml` in `root`, under `[svelte-bun]`,
+which Bun leaves to svelte-bun.
+It takes what TOML can say: `cache` and `a11y`,
+in the forms the options take, and `overrides`,
+compiler options for the files a glob matches:
+
+```toml
+# bunfig.toml
+[test]
+preload = ["svelte-bun/register"]
+
+[svelte-bun]
+cache = { maxAge = "14d" }
+
+[[svelte-bun.overrides]]
+files = ["**/*.async.svelte"]
+compilerOptions = { experimental = { async = true } }
+```
+
+`files` is a glob or a list of globs,
+matched with `Bun.Glob` against the file's path relative to `root`.
+`**` matches outside `root` too, as `../src/Button.svelte`,
+so a harness's override reaches the components it compiles from
+beside it.
+Each override that matches merges over the static `compilerOptions` key
+by key, in the order they're written, before `dynamicCompileOptions`,
+and is part of the compile cache's key.
+A key other than these, or a value they don't take,
+fails with `SB_CONFIG_INVALID`, naming `bunfig.toml` and the key,
+every problem at once; a `bunfig.toml` that isn't TOML,
+with `SB_CONFIG_UNREADABLE`.
+Node has no TOML parser, so a tool there reads no `[svelte-bun]`.
+
+## `SVELTE_BUN_COMPILER_OPTIONS`
+
+A JSON object of compiler options, merged key by key over every file's,
+after its overrides and `dynamicCompileOptions`,
+so one run compiles every component another way:
+
+```sh
+SVELTE_BUN_COMPILER_OPTIONS='{"experimental":{"async":true}}' bun test
+```
+
+A compiler option passed to `svelte()`,
+in `compilerOptions` or `dynamicCompileOptions`, wins over it.
+The merged options are part of the compile cache's key,
+so the run misses rather than reading the other mode's entries.
+A value that isn't a JSON object fails with `SB_CONFIG_INVALID`.
+
+## Precedence
+
+Where one setting is set twice, the first of these wins:
+
+1. Options passed to `svelte()`.
+2. `SVELTE_BUN_COMPILER_OPTIONS`, for compiler options only.
+3. `svelte.config.js`.
+4. `bunfig.toml`'s `[svelte-bun]`.
+
+Compiler options also layer within a file:
+an override and `dynamicCompileOptions` merge over the static
+`compilerOptions`, wherever those come from.
 
 ## `extensions`
 
@@ -112,12 +179,44 @@ their older names are longer.
 Only comments in the markup are respelled,
 not `// svelte-ignore` in a `<script>`.
 
-Svelte 3 and 4 also raise warnings that 5 doesn't,
-on markup with no `svelte-ignore` comment, and svelte-bun prints them,
-as it does every warning.
-A harness that runs a Svelte 5 project's tests on 3
-or 4 silences them with a `svelte.config.js` of its own,
-beside its `bunfig.toml`, since the harness directory is `root`:
+Svelte 5 skips some a11y checks on an element with a spread attribute,
+such as a component's `<div {...$$restProps} on:mouseover>`,
+since the spread may supply what each looks for;
+Svelte 3 and 4 run them.
+With `a11y: "svelte5"`, the default,
+svelte-bun drops those warnings on 3 and 4
+when the element the warning's position falls in has a spread,
+found in the template Svelte returns.
+On carbon-components-svelte 0.114.9's `src/`,
+Svelte 4.2 gives 207 warnings and keeps 5;
+Svelte 3.59 gives 119 and keeps 9.
+Every other warning stays, and so does every warning on an element with
+no spread.
+`a11y: "legacy"` keeps them all; Svelte 5 compiles as it always does.
+The codes, from Svelte 5's `check_element`:
+
+| Svelte 5                                            | Svelte 3 and 4                                      |
+| :-------------------------------------------------- | :-------------------------------------------------- |
+| `a11y_aria_activedescendant_has_tabindex`           | `a11y-aria-activedescendant-has-tabindex`           |
+| `a11y_click_events_have_key_events`                 | `a11y-click-events-have-key-events`                 |
+| `a11y_img_redundant_alt`                            | `a11y-img-redundant-alt`                            |
+| `a11y_interactive_supports_focus`                   | `a11y-interactive-supports-focus`                   |
+| `a11y_label_has_associated_control`                 | `a11y-label-has-associated-control`                 |
+| `a11y_media_has_caption`                            | `a11y-media-has-caption`                            |
+| `a11y_missing_attribute`                            | `a11y-missing-attribute`                            |
+| `a11y_missing_content`                              | `a11y-missing-content`                              |
+| `a11y_mouse_events_have_key_events`                 | `a11y-mouse-events-have-key-events`                 |
+| `a11y_no_interactive_element_to_noninteractive_role` | `a11y-no-interactive-element-to-noninteractive-role` |
+| `a11y_no_noninteractive_element_interactions`       | `a11y-no-noninteractive-element-interactions`, 4 only |
+| `a11y_no_noninteractive_element_to_interactive_role` | `a11y-no-noninteractive-element-to-interactive-role` |
+| `a11y_no_static_element_interactions`               | `a11y-no-static-element-interactions`, 4 only       |
+| `a11y_role_has_required_aria_props`                 | `a11y-role-has-required-aria-props`                 |
+| `a11y_consider_explicit_label`                      | none                                                |
+
+`compileFile` keeps every warning: only the plugin takes `a11y`.
+A harness that wants none of what's left sets an `onwarn` in a
+`svelte.config.js` of its own, beside its `bunfig.toml`,
+since the harness directory is `root`:
 
 ```js
 // tests-svelte4/svelte.config.js
@@ -147,8 +246,9 @@ A function of each file that returns compiler options for it,
 or `undefined` for none, as vite-plugin-svelte's hook of the same name.
 It's given `{ filename, code, compileOptions }`:
 the path, the source after preprocessing,
-and the static `compilerOptions`.
-Its result merges over `compilerOptions` key by key,
+and its compiler options so far: the static `compilerOptions` with any
+`bunfig.toml` override merged in.
+Its result merges over those key by key,
 nested objects such as `experimental` included,
 and is part of the compile cache's key.
 In `svelte.config.js` it goes where vite-plugin-svelte reads it,
@@ -235,7 +335,15 @@ await Bun.build({
 On 132 carbon-components-svelte components built with `minify: true`,
 the build took 708 ms without a cache, 757 ms filling an empty one,
 and 122 ms from a warm one, medians of 7 on Bun 1.4.6.
-A hit reports the component's warnings again and keeps its CSS.
+A hit keeps its CSS.
+
+A compile reports each of the component's warnings,
+and a hit reports those its process hasn't yet,
+so under `bun test --isolate` a warning prints once a run,
+not once per test file that imports the component,
+and under `--parallel` once a worker.
+A process notes what it reported in a `.reported-<pid>-<start>` file in
+the cache directory.
 
 In Bun's runtime, as `svelte-bun/register` runs under `bun test`
 and `bun run`, the cache is on unless `cache` or `svelteBun.cache` sets
@@ -256,7 +364,8 @@ rather than reading a stale entry:
   functions svelte-bun can't read.
 - **Compiled**: the path, the source after preprocessing,
   the Svelte and svelte-bun versions,
-  `compilerOptions` with the file's `dynamicCompileOptions` merged in,
+  `compilerOptions` with the file's overrides,
+  `dynamicCompileOptions` and `SVELTE_BUN_COMPILER_OPTIONS` merged in,
   the side, production, and `css`.
 
 A preprocessor whose output depends on any other file,
@@ -284,7 +393,8 @@ is removed, so a cache a CI run restores and saves again holds the
 components of the last week, not every version since the first run.
 The scan runs when the cache opens, at most once a day,
 or once each `maxAge` if that's shorter,
-and removes only files named as entries are.
+and removes only files named as entries are,
+and the `.reported-` files of processes that have exited.
 `maxAge` is a number and a unit, `s`, `m`, `h` or `d`:
 
 ```ts
@@ -347,10 +457,13 @@ since the dev server and the build differ in `production`.
 ### `api.options`
 
 Each plugin gives the options it compiles with as `plugin.api.options`,
-the same field vite-plugin-svelte uses: its own over `svelte.config.*`,
-with the defaults filled in, read when first asked for and frozen.
+the same field vite-plugin-svelte uses: its own over `svelte.config.*`
+and `bunfig.toml`'s `cache`, with the defaults filled in,
+read when first asked for and frozen.
 `onwarn`, `load`, `production` and `side` are left out:
 they belong to a build, not to the project.
+So are `bunfig.toml`'s overrides and `SVELTE_BUN_COMPILER_OPTIONS`,
+which Vite reads neither of.
 
 ```ts
 import svelte from "./scripts/svelte.ts";
@@ -374,7 +487,8 @@ export default svelte.api.options;
 ## At runtime
 
 `svelte-bun/register` compiles the `.svelte` files that `bun run`
-and `bun test` import, with the options in `svelte.config.js`:
+and `bun test` import, with the options in `svelte.config.js`
+and `bunfig.toml`'s `[svelte-bun]`:
 
 ```toml
 # bunfig.toml
@@ -383,7 +497,7 @@ preload = ["svelte-bun/register"]
 
 It registers the same plugin with `Bun.plugin()`,
 so `conditions` apply there too, with no `--conditions` flag,
-and turns the compile [cache](#cache) on unless the config sets it off.
+and turns the compile [cache](#cache) on unless a config sets it off.
 
 ### The side at runtime
 

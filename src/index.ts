@@ -1,10 +1,11 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import type { BunPlugin, OnLoadArgs } from "bun";
 
 import { type BarrelCache, rewriteBarrelImports } from "./barrel.ts";
+import { loadBunfigSettings, type Override } from "./bunfig.ts";
 import {
   type CacheOptions,
   type CompileCache,
@@ -13,14 +14,17 @@ import {
   preprocessSalt,
 } from "./cache.ts";
 import {
+  type A11yMode,
   compileComponent,
   type CompileWarning,
   formatWarning,
+  parseA11yMode,
   type Side,
   type SvelteCompiler,
   toSvelteMajor,
 } from "./component.ts";
 import {
+  compilerOptionsByEnv,
   entryFile,
   hasDom,
   productionByEnv,
@@ -41,7 +45,8 @@ export type { CacheOptions } from "./cache.ts";
 
 /**
  * Compiler options for one file, given its path, its preprocessed source,
- * and the static `compilerOptions`; undefined adds none.
+ * and its compiler options so far: the static `compilerOptions` with
+ * bunfig.toml's overrides merged in; undefined adds none.
  */
 export type DynamicCompileOptions = (file: {
   readonly filename: string;
@@ -65,6 +70,7 @@ export type ResolvedSvelteOptions = {
     ((path: string, source: string) => string | undefined) | undefined;
   readonly dynamicCompileOptions: DynamicCompileOptions | undefined;
   readonly dedupe: boolean;
+  readonly a11y: "svelte5" | "legacy";
 };
 
 /**
@@ -75,10 +81,13 @@ export type SveltePlugin = BunPlugin & {
   readonly api: { readonly options: ResolvedSvelteOptions };
 };
 
-/** Options for `svelte()`; the bunfig entries read `svelte.config.js`. */
+/**
+ * Options for `svelte()`; the bunfig entries read `svelte.config.js` and
+ * bunfig.toml's `[svelte-bun]`.
+ */
 export type SvelteBunOptions = {
   /**
-   * Where `svelte.config.js` and `svelte` resolve from.
+   * Where `svelte.config.js`, bunfig.toml and `svelte` resolve from.
    * @default the working directory
    */
   root?: string;
@@ -104,8 +113,9 @@ export type SvelteBunOptions = {
   /** @default svelte.config.js's */
   compilerOptions?: Readonly<Record<string, unknown>>;
   /**
-   * Compiler options for one file, merged over `compilerOptions`, as
-   * vite-plugin-svelte's hook of the same name gives them.
+   * Compiler options for one file, merged over `compilerOptions` and
+   * bunfig.toml's overrides, as vite-plugin-svelte's hook of the same
+   * name gives them.
    * @default svelte.config.js's `vitePlugin.dynamicCompileOptions`
    */
   dynamicCompileOptions?: DynamicCompileOptions;
@@ -116,6 +126,14 @@ export type SvelteBunOptions = {
    * @default true on Svelte 3 and 4, which have no HMR; false on 5
    */
   dedupe?: boolean;
+  /**
+   * On Svelte 3 and 4, `"svelte5"` drops the a11y warnings Svelte 5 skips
+   * on an element with a spread attribute; `"legacy"` keeps them. No
+   * effect on Svelte 5.
+   * @default svelte.config.js's `svelteBun.a11y`, then bunfig.toml's;
+   * else "svelte5"
+   */
+  a11y?: "svelte5" | "legacy";
   /**
    * `"external"` writes the CSS beside the component, so its relative
    * `@import`s resolve; `"injected"` keeps it in the JS.
@@ -145,8 +163,9 @@ export type SvelteBunOptions = {
    * `node_modules/.cache/svelte-bun` under `root`, a directory, or
    * `{ dir, maxAge }`. An entry unread for `maxAge`, 7 days unless set,
    * is removed. The dev server keeps its own cache in memory.
-   * @default svelte.config.js's `svelteBun.cache`; else on in Bun's
-   * runtime, as `svelte-bun/register` runs, and off in `Bun.build`
+   * @default svelte.config.js's `svelteBun.cache`, then bunfig.toml's
+   * `[svelte-bun]` cache; else on in Bun's runtime, as
+   * `svelte-bun/register` runs, and off in `Bun.build`
    */
   cache?: boolean | string | CacheOptions;
   /**
@@ -170,6 +189,8 @@ type Config = {
   dynamicCompileOptions?: DynamicCompileOptions;
   onwarn?: ConfigOnwarn;
   cache?: ReturnType<typeof parseCacheOption>;
+  a11y?: A11yMode;
+  overrides: readonly Override[];
 };
 
 type Setup = {
@@ -204,15 +225,15 @@ const CONFIG_FILES = [
   "svelte.config.mjs",
   "svelte.config.ts",
 ];
-const SVELTE_BUN_KEYS = new Set(["cache"]);
+const SVELTE_BUN_KEYS = new Set(["cache", "a11y"]);
 
-function parseConfig(module: unknown, file: string): Config {
+function parseConfig(module: unknown, file: string): Omit<Config, "overrides"> {
   const config =
     typeof module === "object" && module !== null && "default" in module
       ? module.default
       : undefined;
   if (typeof config !== "object" || config === null) return {};
-  const parsed: Config = {};
+  const parsed: Omit<Config, "overrides"> = {};
   if ("preprocess" in config) parsed.preprocess = config.preprocess;
   if ("extensions" in config) {
     const extensions = config.extensions;
@@ -272,12 +293,14 @@ function parseConfig(module: unknown, file: string): Config {
   // svelte-bun's own keys, under its name, as vite-plugin-svelte's are
   // under vitePlugin, so none clashes with a key Svelte reads.
   const own: unknown = "svelteBun" in config ? config.svelteBun : undefined;
-  const cache = own === undefined ? undefined : parseOwnKeys(own, file);
-  if (cache !== undefined) parsed.cache = cache;
+  if (own !== undefined) Object.assign(parsed, parseOwnKeys(own, file));
   return parsed;
 }
 
-function parseOwnKeys(own: unknown, file: string): Config["cache"] {
+function parseOwnKeys(
+  own: unknown,
+  file: string,
+): Pick<Config, "cache" | "a11y"> {
   const label = `svelte-bun config: ${basename(file)}: svelteBun`;
   if (!isRecord(own)) {
     throw new SvelteBunError(
@@ -291,16 +314,38 @@ function parseOwnKeys(own: unknown, file: string): Config["cache"] {
   if (unknownKeys.length > 0) {
     throw new SvelteBunError(
       "SB_CONFIG_INVALID",
-      `${label}: unknown key ${unknownKeys.map((key) => JSON.stringify(key)).join(", ")}: the one key is "cache"`,
+      `${label}: unknown key ${unknownKeys.map((key) => JSON.stringify(key)).join(", ")}: the keys are "cache" and "a11y"`,
     );
   }
-  return own.cache === undefined
-    ? undefined
-    : parseCacheOption(own.cache, `${label}.cache`, dirname(file));
+  return {
+    ...(own.cache === undefined
+      ? {}
+      : {
+          cache: parseCacheOption(own.cache, `${label}.cache`, dirname(file)),
+        }),
+    ...(own.a11y === undefined
+      ? {}
+      : { a11y: parseA11yMode(own.a11y, `${label}.a11y`) }),
+  };
+}
+
+// svelte.config.js's settings win over bunfig.toml's [svelte-bun], since
+// a function can say more than TOML; only bunfig.toml has overrides.
+function loadConfig(root: string): Config {
+  const config = loadSvelteConfig(root);
+  const bunfig = loadBunfigSettings(root);
+  const cache = config.cache ?? bunfig.cache;
+  const a11y = config.a11y ?? bunfig.a11y;
+  return {
+    ...config,
+    ...(cache ? { cache } : {}),
+    ...(a11y ? { a11y } : {}),
+    overrides: bunfig.overrides,
+  };
 }
 
 // Synchronous, since onResolve is: Bun's require loads ESM too.
-function loadConfig(root: string): Config {
+function loadSvelteConfig(root: string): Omit<Config, "overrides"> {
   const file = CONFIG_FILES.map((name) => join(root, name)).find((path) =>
     existsSync(path),
   );
@@ -474,6 +519,52 @@ function mergeOptions(
   return merged;
 }
 
+const ENV_EXAMPLE = '{"experimental":{"async":true}}';
+
+function parseEnvCompilerOptions(
+  text: string | undefined,
+): Readonly<Record<string, unknown>> | undefined {
+  if (text === undefined || text.trim() === "") return undefined;
+  const label = "svelte-bun config: SVELTE_BUN_COMPILER_OPTIONS";
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (cause) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `${label} is ${JSON.stringify(text)}, not JSON: make it an object such as ${ENV_EXAMPLE}`,
+      { cause },
+    );
+  }
+  if (!isRecord(value)) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `${label} is ${text}: make it an object such as ${ENV_EXAMPLE}`,
+    );
+  }
+  return value;
+}
+
+// The keys of `options` that `taken` doesn't set, nested objects too, so
+// a compiler option passed to svelte() wins over the environment's.
+function withoutKeys(
+  options: Readonly<Record<string, unknown>>,
+  taken: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (!Object.hasOwn(taken, key)) {
+      kept[key] = value;
+      continue;
+    }
+    const owned = taken[key];
+    if (!isRecord(owned) || !isRecord(value)) continue;
+    const rest = withoutKeys(value, owned);
+    if (Object.keys(rest).length > 0) kept[key] = rest;
+  }
+  return kept;
+}
+
 function declaresNodeEnvironment(file: string): boolean {
   try {
     return NODE_ENVIRONMENT.test(readFileSync(file, "utf8"));
@@ -492,6 +583,11 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
     options.cache === undefined
       ? undefined
       : parseCacheOption(options.cache, "svelte-bun: cache", root);
+  const optionA11y =
+    options.a11y === undefined
+      ? undefined
+      : parseA11yMode(options.a11y, "svelte-bun: a11y");
+  const a11yOf = (): A11yMode => optionA11y ?? configOf().a11y ?? "svelte5";
   const stylesheets = new Map<string, { css: string; from: string }>();
   const exportsCache: ExportsCache = new Map();
   const barrelCache: BarrelCache = new Map();
@@ -597,6 +693,59 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   };
   const dynamicOf = (): DynamicCompileOptions | undefined =>
     options.dynamicCompileOptions ?? configOf().dynamicCompileOptions;
+  let envOptions:
+    { value: Readonly<Record<string, unknown>> | undefined } | undefined;
+  const envOptionsOf = () =>
+    (envOptions ??= {
+      value: parseEnvCompilerOptions(compilerOptionsByEnv()),
+    }).value;
+  let realRoot: string | undefined;
+  // Bun gives a file by its real path, which a root through a symlink,
+  // as macOS's /var is, doesn't contain.
+  const fromRoot = (path: string): string => {
+    const direct = relative(root, path);
+    if (direct !== ".." && !direct.startsWith(`..${sep}`)) return direct;
+    if (realRoot === undefined) {
+      try {
+        realRoot = realpathSync(root);
+      } catch {
+        realRoot = root;
+      }
+    }
+    return relative(realRoot, path);
+  };
+  // The more specific source merges over the static options, so
+  // bunfig.toml's overrides go in order, then dynamicCompileOptions, then
+  // SVELTE_BUN_COMPILER_OPTIONS, which only svelte()'s own keys outrank.
+  const fileOptionsOf = (
+    filename: string,
+    code: string,
+  ): Readonly<Record<string, unknown>> | undefined => {
+    const { compilerOptions } = ready();
+    const envCompilerOptions = envOptionsOf();
+    let merged = compilerOptions;
+    const { overrides } = configOf();
+    if (overrides.length > 0) {
+      const path = fromRoot(filename).split(sep).join("/");
+      for (const override of overrides) {
+        if (override.globs.some((glob) => glob.match(path))) {
+          merged = mergeOptions(merged ?? {}, override.compilerOptions);
+        }
+      }
+    }
+    const dynamic = dynamicOf()?.({
+      filename,
+      code,
+      compileOptions: merged ?? {},
+    });
+    if (dynamic) merged = mergeOptions(merged ?? {}, dynamic);
+    if (!envCompilerOptions) return merged;
+    const own = mergeOptions(
+      options.compilerOptions ?? {},
+      options.dynamicCompileOptions ? (dynamic ?? {}) : {},
+    );
+    return mergeOptions(merged ?? {}, withoutKeys(envCompilerOptions, own));
+  };
   // By test file, so each file is read once; under `--isolate` each file
   // makes its own plugin, so this holds one entry.
   const nodeByEntry = new Map<string, boolean>();
@@ -643,6 +792,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         cacheKey: options.cacheKey,
         dynamicCompileOptions: dynamicOf(),
         dedupe: dedupeOf(),
+        a11y: a11yOf(),
       });
     },
   };
@@ -655,6 +805,8 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       // when the plugin is used, not on import.
       const extensions = options.extensions ??
         configOf().extensions ?? [".svelte"];
+      // Read here too, so a malformed value fails the build at once.
+      envOptionsOf();
       const ends = extensions.map(escapeRegExp).join("|");
       const component = new RegExp(`(${ends})$`);
       const COMPONENT_OR_RUNES = new RegExp(`(${ends})$|${RUNE_MODULE.source}`);
@@ -737,14 +889,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       });
 
       build.onLoad({ filter: COMPONENT_OR_RUNES }, async (args) => {
-        const {
-          compiler,
-          major,
-          preprocess,
-          compilerOptions,
-          renderer,
-          dedupe,
-        } = ready();
+        const { compiler, major, preprocess, renderer, dedupe } = ready();
         // A dedupe resolves every file's Svelte from root, so there's no
         // second copy to report.
         if (!dedupe) checkRuntime(args.path);
@@ -760,6 +905,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         // already, and whose HMR output a cache would have to key too.
         const disk = inDevServer ? undefined : cacheOf(atRuntime);
         let out;
+        let reported: readonly CompileWarning[];
         try {
           if (preprocess !== undefined && component.test(args.path)) {
             const filename = args.path;
@@ -786,15 +932,9 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
               barrelCache,
             );
           }
-          const dynamic = dynamicOf()?.({
-            filename: args.path,
-            code: source,
-            compileOptions: compilerOptions ?? {},
-          });
-          const fileOptions = dynamic
-            ? mergeOptions(compilerOptions ?? {}, dynamic)
-            : compilerOptions;
+          const fileOptions = fileOptionsOf(args.path, source);
           const hmr = !production && inDevServer && devServerHmr(args);
+          const a11y = a11yOf();
           const key = [
             args.path,
             source,
@@ -803,21 +943,31 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             !production,
             hmr,
             options.css,
+            a11y,
             compilerKey(fileOptions),
           ];
           const hit = disk?.cache.compiled(key);
-          if (hit) out = hit;
-          else {
-            out = compileComponent(compiler, source, {
-              filename: args.path,
-              side,
-              dev: !production,
-              // Only the dev server provides `import.meta.hot`.
-              hmr,
-              ...(options.css ? { css: options.css } : {}),
-              ...(fileOptions ? { compilerOptions: fileOptions } : {}),
-            });
+          if (hit && disk) {
+            out = hit;
+            reported = disk.cache.markReported(hit.warnings);
+          } else {
+            out = compileComponent(
+              compiler,
+              source,
+              {
+                filename: args.path,
+                side,
+                dev: !production,
+                // Only the dev server provides `import.meta.hot`.
+                hmr,
+                ...(options.css ? { css: options.css } : {}),
+                ...(fileOptions ? { compilerOptions: fileOptions } : {}),
+              },
+              a11y,
+            );
             disk?.cache.saveCompiled(key, out);
+            disk?.cache.markReported(out.warnings);
+            reported = out.warnings;
           }
         } catch (cause) {
           throw new SvelteBunError(
@@ -826,7 +976,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             { cause },
           );
         }
-        for (const warning of out.warnings) report(warning, args.path);
+        for (const warning of reported) report(warning, args.path);
         let js = out.js;
         // compat: Bun's dev server re-exports Svelte's `$document` and
         // `$window` by value, before `mount` assigns them, so the client
