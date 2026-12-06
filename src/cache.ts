@@ -269,9 +269,9 @@ export function createCompileCache({
   }
   pruneUnread(dir, maxAgeMs);
   // A hit sets the entry's mtime, so a prune keeps what runs still read.
-  // perf: only once the mtime is a day old, or a seventh of maxAge if
-  // that's shorter, since the write costs what the read does: 17 µs on
-  // a 21 µs hit, Bun 1.4.6, Apple M2.
+  // perf[compile cache]: only once the mtime is a day old, or a seventh
+  // of maxAge if that's shorter, since the write adds 40% to a hit:
+  // 6.6 µs on a 17 µs hit, Bun 1.4.6, Apple M2.
   const refreshAfterMs = Math.min(maxAgeMs / 7, DAY_MS);
   const refresh = (fd: number) => {
     try {
