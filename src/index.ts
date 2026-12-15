@@ -197,7 +197,11 @@ type Config = {
 };
 
 type Setup = {
-  compiler: SvelteCompiler;
+  // perf[warm start]: loaded on the first miss, so a run that every
+  // compile hits never loads it: 145 to 41 ms for a process rendering one
+  // cached component.
+  compiler: () => SvelteCompiler;
+  version: string;
   major: number;
   preprocess: unknown;
   compilerOptions: Readonly<Record<string, unknown>> | undefined;
@@ -503,22 +507,24 @@ function printWarning(warning: string, path: string): void {
 
 // From the package, not the compiler, so reading it loads no compiler;
 // undefined where Svelte doesn't resolve.
-function readSvelteMajor(root: string): number | undefined {
+function readSvelteVersion(root: string): string | undefined {
   const svelteRoot = findSvelteRoot(root);
   if (svelteRoot === undefined) return undefined;
   try {
     const manifest: unknown = JSON.parse(
       readFileSync(join(svelteRoot, "package.json"), "utf8"),
     );
-    const version =
-      isRecord(manifest) && typeof manifest.version === "string"
-        ? manifest.version
-        : "";
-    const major = Number.parseInt(version, 10);
-    return Number.isNaN(major) ? undefined : major;
+    return isRecord(manifest) && typeof manifest.version === "string"
+      ? manifest.version
+      : undefined;
   } catch {
     return undefined;
   }
+}
+
+function readSvelteMajor(root: string): number | undefined {
+  const major = Number.parseInt(readSvelteVersion(root) ?? "", 10);
+  return Number.isNaN(major) ? undefined : major;
 }
 
 // Key by key, nested objects such as `experimental` too, so a file's
@@ -715,16 +721,24 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       root,
     );
     const conditions = options.conditions ?? ["svelte"];
-    loadingCompiler = true;
-    let compiler: SvelteCompiler;
-    try {
-      compiler = loadCompiler(root);
-    } finally {
-      loadingCompiler = false;
-    }
+    let compiler: SvelteCompiler | undefined;
+    const compilerOf = (): SvelteCompiler => {
+      if (compiler) return compiler;
+      loadingCompiler = true;
+      try {
+        compiler = loadCompiler(root);
+      } finally {
+        loadingCompiler = false;
+      }
+      return compiler;
+    };
+    // Without a version to read, the compiler loads now, so a missing
+    // Svelte fails here as it always has.
+    const version = readSvelteVersion(root) ?? compilerOf().VERSION ?? "";
     setup = {
-      compiler,
-      major: toSvelteMajor(compiler),
+      compiler: compilerOf,
+      version,
+      major: toSvelteMajor({ VERSION: version }),
       preprocess: options.preprocess ?? config.preprocess,
       compilerOptions,
       renderer,
@@ -983,7 +997,8 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       });
 
       const loadComponent = async (args: OnLoadArgs, copy?: Side) => {
-        const { compiler, major, preprocess, renderer, dedupe } = ready();
+        const { compiler, version, major, preprocess, renderer, dedupe } =
+          ready();
         // A dedupe resolves every file's Svelte from root, so there's no
         // second copy to report.
         if (!dedupe) checkRuntime(args.path);
@@ -1014,7 +1029,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             if (hit !== undefined) source = hit;
             else {
               source = (
-                await compiler.preprocess(source, preprocess, { filename })
+                await compiler().preprocess(source, preprocess, { filename })
               ).code;
               disk?.cache.savePreprocessed(key, source);
             }
@@ -1047,7 +1062,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             args.path,
             source,
             workingDirectory(),
-            compiler.VERSION,
+            version,
             side,
             !production,
             hmr,
@@ -1061,7 +1076,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             reported = disk.cache.markReported(hit.warnings);
           } else {
             out = compileComponent(
-              compiler,
+              compiler(),
               source,
               {
                 filename: args.path,
