@@ -879,21 +879,21 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           : "client";
 
       // `svelte` itself by the side's conditions: from root when deduped,
-      // and at runtime when the environment picked the side, so a test
-      // needs no `--conditions`. Otherwise Bun resolves it, as before.
+      // and at runtime when an option or the environment picked the side,
+      // so a test needs no `--conditions`. Otherwise Bun resolves it,
+      // as before.
       const resolveSvelteFor = (
         specifier: string,
         importer: string,
         kind: string,
       ): string | undefined => {
         const { dedupe, conditions } = ready();
-        const environment =
-          atRuntime && options.side === undefined
-            ? environmentSide()
-            : undefined;
-        if (!dedupe && environment === undefined) return undefined;
+        const picked = atRuntime
+          ? (options.side ?? environmentSide())
+          : undefined;
+        if (!dedupe && picked === undefined) return undefined;
         const side =
-          options.side ?? environment ?? (atRuntime ? "client" : buildSide);
+          options.side ?? picked ?? (atRuntime ? "client" : buildSide);
         const from = dedupe ? root : dirname(importer);
         const module = kind === "require-call" ? "require" : "import";
         const key = `${side} ${module} ${from} ${specifier}`;
