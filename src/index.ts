@@ -221,6 +221,22 @@ const BARE = /^[@a-z]/;
 const SVELTE_RUNTIME =
   /[\\/]node_modules[\\/]svelte[\\/]src[\\/](?!compiler[\\/]).+\.js$/;
 const LIVE_GLOBAL = /\$\.(document|window)\b/g;
+// `Foo.svelte?client` loads a copy compiled for that side, in a namespace
+// of its own, since Bun keys a module by its path and namespace: both
+// copies live in one process. What a copy imports takes its side.
+const SIDE_SUFFIX = /\?(client|server)$/;
+const SIDE_NAMESPACE = /^svelte-bun-(client|server)$/;
+const NAMESPACED = /^svelte-bun-(?:client|server):/;
+const namespaceOf = (side: Side) => `svelte-bun-${side}`;
+const sideOf = (match: RegExpExecArray | null): Side | undefined =>
+  match?.[1] === "server" ? "server" : match ? "client" : undefined;
+// Bun names a namespaced importer `<namespace>:<path>`, which no
+// directory lookup would find.
+const importerPath = (importer: string) => importer.replace(NAMESPACED, "");
+// Svelte's runtime files that belong to one side, so a copy for the other
+// side in the same process gets the right `BROWSER`.
+const RUNTIME_SIDE =
+  /[\\/]svelte[\\/]src[\\/](?:internal[\\/]|index-|legacy[\\/]legacy-)(client|server)(?:[\\/]|\.js$)/;
 const NODE_MODULES = /[\\/]node_modules[\\/]/;
 const RELATIVE = /^\.\.?([\\/]|$)/;
 const CONFIG_FILES = [
@@ -853,6 +869,9 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       const component = new RegExp(`(${ends})$`);
       const COMPONENT_OR_RUNES = new RegExp(`(${ends})$|${RUNE_MODULE.source}`);
       const COMPONENT_CSS = new RegExp(`(${ends})\\.css$`);
+      const SIDE_COMPONENT = new RegExp(
+        `((${ends})|${RUNE_MODULE.source.slice(0, -1)})(\\?(client|server))?$`,
+      );
       // compat: Bun runs a build's macros, and leaves
       // process.env.NODE_ENV in its output, as development unless the
       // build defines it. Bun.plugin() at runtime has no config, though
@@ -879,21 +898,21 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           : "client";
 
       // `svelte` itself by the side's conditions: from root when deduped,
-      // and at runtime when an option or the environment picked the side,
-      // so a test needs no `--conditions`. Otherwise Bun resolves it,
-      // as before.
+      // for a side copy, and at runtime when an option or the environment
+      // picked the side, so a test needs no `--conditions`. Otherwise Bun
+      // resolves it, as before.
       const resolveSvelteFor = (
         specifier: string,
         importer: string,
         kind: string,
+        copy: Side | undefined,
       ): string | undefined => {
         const { dedupe, conditions } = ready();
-        const picked = atRuntime
-          ? (options.side ?? environmentSide())
-          : undefined;
+        const picked =
+          copy ?? (atRuntime ? (options.side ?? environmentSide()) : undefined);
         if (!dedupe && picked === undefined) return undefined;
         const side =
-          options.side ?? picked ?? (atRuntime ? "client" : buildSide);
+          copy ?? options.side ?? picked ?? (atRuntime ? "client" : buildSide);
         const from = dedupe ? root : dirname(importer);
         const module = kind === "require-call" ? "require" : "import";
         const key = `${side} ${module} ${from} ${specifier}`;
@@ -915,27 +934,61 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         return sveltePaths.get(key);
       };
 
-      build.onResolve({ filter: BARE }, (args) => {
-        if (loadingCompiler) return undefined;
-        const path =
-          (SVELTE_SPECIFIER.test(args.path)
-            ? resolveSvelteFor(args.path, args.importer, args.kind)
-            : undefined) ??
-          resolveCondition(
-            args.path,
-            args.importer,
-            ready().conditions,
-            exportsCache,
-          );
-        return path === undefined ? undefined : { path };
+      // A side copy's components, and `Foo.svelte?client` anywhere,
+      // into the side's namespace; other imports are left to the hooks
+      // below and to Bun.
+      build.onResolve({ filter: SIDE_COMPONENT }, (args) => {
+        const side =
+          sideOf(SIDE_SUFFIX.exec(args.path)) ??
+          sideOf(SIDE_NAMESPACE.exec(args.namespace));
+        if (side === undefined) return undefined;
+        const specifier = args.path.replace(SIDE_SUFFIX, "");
+        const from = dirname(importerPath(args.importer));
+        const path = BARE.test(specifier)
+          ? Bun.resolveSync(specifier, from)
+          : resolve(from, specifier);
+        return { path, namespace: namespaceOf(side) };
       });
 
-      build.onLoad({ filter: COMPONENT_OR_RUNES }, async (args) => {
+      build.onResolve({ filter: BARE }, (args) => {
+        if (loadingCompiler) return undefined;
+        const copy = sideOf(SIDE_NAMESPACE.exec(args.namespace));
+        const importer = importerPath(args.importer);
+        const suffix = SIDE_SUFFIX.exec(args.path);
+        const specifier = args.path.replace(SIDE_SUFFIX, "");
+        const isSvelte = SVELTE_SPECIFIER.test(specifier);
+        // A suffix picks the side of `svelte` itself,
+        // as `import { mount } from "svelte?client"`.
+        if (suffix && !isSvelte) return undefined;
+        const side = sideOf(suffix) ?? copy;
+        const path =
+          (isSvelte
+            ? resolveSvelteFor(specifier, importer, args.kind, side)
+            : undefined) ??
+          resolveCondition(
+            specifier,
+            importer,
+            ready().conditions,
+            exportsCache,
+          ) ??
+          // From the importer's directory, as for its relative imports
+          // below, not the working directory.
+          (copy === undefined ? undefined : resolveEntry(specifier, importer));
+        if (path === undefined) return undefined;
+        // A package's component, as `fake-lib` through its `svelte`
+        // condition, stays in the copy's side.
+        return copy !== undefined && COMPONENT_OR_RUNES.test(path)
+          ? { path, namespace: namespaceOf(copy) }
+          : { path };
+      });
+
+      const loadComponent = async (args: OnLoadArgs, copy?: Side) => {
         const { compiler, major, preprocess, renderer, dedupe } = ready();
         // A dedupe resolves every file's Svelte from root, so there's no
         // second copy to report.
         if (!dedupe) checkRuntime(args.path);
         const side =
+          copy ??
           options.side ??
           devServerSide(args) ??
           (atRuntime ? environmentSide() : undefined) ??
@@ -1051,12 +1104,36 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           stylesheets.set(id, { css: out.css, from: args.path });
           js += `\nimport ${JSON.stringify(`./${basename(id)}`)};`;
         }
-        return { contents: js, loader: "js" };
-      });
+        return { contents: js, loader: "js" as const };
+      };
+      build.onLoad({ filter: COMPONENT_OR_RUNES }, (args) =>
+        loadComponent(args),
+      );
+      for (const side of ["client", "server"] as const) {
+        build.onLoad(
+          { filter: COMPONENT_OR_RUNES, namespace: namespaceOf(side) },
+          (args) => loadComponent(args, side),
+        );
+      }
 
       build.onResolve({ filter: COMPONENT_CSS }, (args) => ({
-        path: join(dirname(args.importer), args.path),
+        path: join(dirname(importerPath(args.importer)), args.path),
       }));
+      // compat: Bun resolves a namespaced importer's relative imports
+      // against the working directory, not the importer's, so a copy's
+      // own imports resolve here, back in the file namespace they share.
+      // The check is in the hook since Bun's runtime ignores an
+      // onResolve `namespace`.
+      build.onResolve({ filter: RELATIVE }, (args) =>
+        SIDE_NAMESPACE.test(args.namespace)
+          ? {
+              path: Bun.resolveSync(
+                args.path,
+                dirname(importerPath(args.importer)),
+              ),
+            }
+          : undefined,
+      );
       build.onLoad({ filter: COMPONENT_CSS }, (args) => {
         const entry = stylesheets.get(args.path);
         if (!entry) {
@@ -1077,6 +1154,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         // NODE_ENV, not the compile's `dev`. The side is its components'.
         build.onLoad({ filter: SVELTE_RUNTIME }, (args) => {
           const side =
+            sideOf(RUNTIME_SIDE.exec(args.path)) ??
             options.side ??
             devServerSide(args) ??
             (atRuntime ? environmentSide() : undefined) ??

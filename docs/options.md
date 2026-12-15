@@ -571,6 +571,40 @@ the runtime runs in dev mode, as its components compile,
 with `NODE_ENV` unset or `"production"`.
 A `side` passed to `svelte()` in a preload of your own wins.
 
+### Both sides in one run
+
+Bun loads a module once per process,
+so without `--isolate` the first side to load a component holds it.
+A `?client` or `?server` suffix loads a copy compiled for that side,
+beside the other one:
+
+```ts
+import { flushSync, mount } from "svelte?client";
+import { render } from "svelte/server";
+
+import Card from "./Card.svelte";
+import ClientCard from "./Card.svelte?client";
+```
+
+The components and `.svelte.ts` modules a copy imports,
+a package's included, compile for its side,
+and `svelte` inside it resolves by that side's conditions;
+`svelte?client` does the same for the test file's own import.
+Other modules stay shared between the copies,
+so a plain `.ts` file that imports `svelte` gets the run's side.
+TypeScript needs the suffixed modules declared:
+
+```ts
+declare module "*.svelte?client" {
+  import type { Component } from "svelte";
+  const component: Component;
+  export default component;
+}
+declare module "svelte?client" {
+  export { flushSync, mount } from "svelte";
+}
+```
+
 ## Custom renderers
 
 A custom renderer renders Svelte components to something other than the
