@@ -207,4 +207,6 @@ Two things differ from a Vite-built host page:
 
 ## Related
 
+- [Testing](testing.md): the components these pages render,
+  under `bun test`
 - [Options](options.md): what `production` and the other options do

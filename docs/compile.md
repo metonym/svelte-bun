@@ -24,8 +24,9 @@ const parts = scanImports(source, "src/App.svelte");
 `compileFile(compiler, source, options)` compiles one file
 and returns `{ js, css, warnings }`,
 each warning as `file:line:column message`.
-A `.svelte` file compiles as a component;
-a `.svelte.ts` or `.svelte.js` file compiles as a rune module,
+A `.svelte` file compiles as a component; a file with `.svelte.`
+before its `.ts` or `.js`, as `counter.svelte.ts`
+or `counter.svelte.test.ts`, compiles as a rune module,
 with its TypeScript stripped first.
 
 | Option            | Sets                                                                     |

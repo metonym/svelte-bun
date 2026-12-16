@@ -77,4 +77,5 @@ unless the plugin inlines `esm-env`'s values, as svelte-bun does.
 
 ## Related
 
+- [Testing](testing.md): what the preload does in `bun test`
 - [Options](options.md): what svelte-bun reads, and from where

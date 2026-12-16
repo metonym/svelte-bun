@@ -553,6 +553,7 @@ preload = ["svelte-bun/register"]
 It registers the same plugin with `Bun.plugin()`,
 so `conditions` apply there too, with no `--conditions` flag,
 and turns the compile [cache](#cache) on unless a config sets it off.
+[Testing](testing.md) sets up `bun test` from scratch.
 
 ### The side at runtime
 
@@ -656,5 +657,6 @@ with a `code` from `SvelteBunErrorCode` and a `kind`:
 
 ## Related
 
+- [Testing](testing.md): components and runes under `bun test`
 - [Compile API](compile.md): the same compile, without the plugin
 - [Compared](compared.md): what the dev server breaks, and how
