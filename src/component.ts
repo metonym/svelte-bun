@@ -93,7 +93,9 @@ export type CompiledComponent = {
   css?: string;
 };
 
-const RUNE_MODULE = /\.svelte\.[jt]s$/;
+// `.svelte.` anywhere in the name, as vite-plugin-svelte reads it, so a
+// `counter.svelte.test.ts` can use runes as Svelte's testing docs show.
+export const RUNE_MODULE: RegExp = /\.svelte\.(?:[^/\\]*\.)?[jt]s$/;
 
 function isRuneModule(path: string): boolean {
   return RUNE_MODULE.test(path);

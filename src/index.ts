@@ -19,6 +19,7 @@ import {
   type CompileWarning,
   formatWarning,
   parseA11yMode,
+  RUNE_MODULE,
   type Side,
   type SvelteCompiler,
   toSvelteMajor,
@@ -210,7 +211,6 @@ type Setup = {
   dedupe: boolean;
 };
 
-const RUNE_MODULE = /\.svelte\.[jt]s$/;
 const SVELTE_SPECIFIER = /^svelte(\/|$)/;
 // Vitest's and Jest's per-file comment, matched anywhere in the file,
 // since Bun's test runner reads it there too.
