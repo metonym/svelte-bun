@@ -524,8 +524,8 @@ function readSvelteVersion(root: string): string | undefined {
   }
 }
 
-function readSvelteMajor(root: string): number | undefined {
-  const major = Number.parseInt(readSvelteVersion(root) ?? "", 10);
+function majorOf(version: string | undefined): number | undefined {
+  const major = Number.parseInt(version ?? "", 10);
   return Number.isNaN(major) ? undefined : major;
 }
 
@@ -713,8 +713,13 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   let loadingCompiler = false;
   let config: Config | undefined;
   const configOf = (): Config => (config ??= loadConfig(root));
+  // Kept, since setup, the first resolve and the first load each ask, and
+  // under `--isolate` every test file makes the plugin anew.
+  let svelteVersion: { value: string | undefined } | undefined;
+  const svelteVersionOf = () =>
+    (svelteVersion ??= { value: readSvelteVersion(root) }).value;
   const dedupeOf = (): boolean =>
-    options.dedupe ?? (readSvelteMajor(root) ?? 5) < 5;
+    options.dedupe ?? (majorOf(svelteVersionOf()) ?? 5) < 5;
   const ready = (): Setup => {
     if (setup) return setup;
     const config = configOf();
@@ -736,7 +741,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
     };
     // Without a version to read, the compiler loads now, so a missing
     // Svelte fails here as it always has.
-    const version = readSvelteVersion(root) ?? compilerOf().VERSION ?? "";
+    const version = svelteVersionOf() ?? compilerOf().VERSION ?? "";
     setup = {
       compiler: compilerOf,
       version,
@@ -968,7 +973,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
 
       // Svelte 3's and 4's runtimes import no esm-env, so only 5's
       // needs its values.
-      const svelte5 = (readSvelteMajor(root) ?? 5) >= 5;
+      const svelte5 = (majorOf(svelteVersionOf()) ?? 5) >= 5;
       // A runtime file takes its components' side, so a client copy and
       // a server copy in one process each get the right `BROWSER`.
       const runtimeSide = (path: string, args?: OnLoadArgs): Side =>
