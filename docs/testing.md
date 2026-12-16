@@ -192,7 +192,10 @@ test("keeps its count when a prop changes", async ({ mount }) => {
 
 [Component tests with statius](recipes.md#component-tests-with-statius)
 builds and serves the host page.
-It needs Svelte 5.
+With many fixtures, `lazy(() => import("../src/Counter.svelte"))`
+imports each only when a test mounts it,
+so one test's chunks and module state don't load for the next.
+`createHost` needs Svelte 5.
 
 ## Speed
 
