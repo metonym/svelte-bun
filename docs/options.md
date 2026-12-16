@@ -328,6 +328,15 @@ so svelte-bun rewrites a component's named import from such a barrel,
 it re-exports.
 A barrel that does anything else is left alone.
 
+Only a barrel installed in `node_modules` is rewritten.
+A library imported from source, through a monorepo workspace
+or a `paths` alias, keeps every component its barrel reaches,
+since each compiled component imports `svelte/internal/disclose-version`
+for its side effect.
+A `package.json` in the library's own folder with `"sideEffects": false`
+lets Bun drop the unused ones; the app's root `package.json` doesn't
+reach them.
+
 ## `load`
 
 `load(path)` returns the source to compile for a `.svelte` file,

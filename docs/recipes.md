@@ -53,6 +53,77 @@ const target = document.querySelector("#app") ?? document.body;
 (target.firstChild ? hydrate : mount)(App, { target });
 ```
 
+## Prerender many routes
+
+A site with many pages keeps one route table that both builds read:
+the server build renders each route into its own `index.html`,
+and the client loads only the page it lands on.
+
+```ts
+// src/routes.ts
+import type { Component } from "svelte";
+
+export const routes: Record<string, () => Promise<{ default: Component }>> =
+  {
+    "/": () => import("./pages/Home.svelte"),
+    "/about/": () => import("./pages/About.svelte"),
+  };
+```
+
+```ts
+// src/main.ts
+import { hydrate, mount } from "svelte";
+
+import { routes } from "./routes.ts";
+
+const load = routes[location.pathname] ?? routes["/"];
+const { default: Page } = await load();
+const target = document.querySelector("#app") ?? document.body;
+(target.firstChild ? hydrate : mount)(Page, { target });
+```
+
+```ts
+// build.ts
+import { svelte } from "svelte-bun";
+
+await Bun.build({
+  entrypoints: ["index.html"],
+  outdir: "dist",
+  splitting: true,
+  minify: true,
+  // Absolute, so dist/about/index.html finds the same chunks.
+  publicPath: "/",
+  plugins: [svelte({ production: true })],
+});
+
+const server = await Bun.build({
+  entrypoints: ["src/routes.ts"],
+  outdir: "dist/.server",
+  target: "bun",
+  splitting: true,
+  plugins: [svelte({ production: true, side: "server" })],
+});
+const entry = server.outputs.find((output) => output.kind === "entry-point");
+const { routes }: typeof import("./src/routes.ts") = await import(
+  entry!.path
+);
+const { render } = await import("svelte/server");
+
+const shell = await Bun.file("dist/index.html").text();
+for (const [path, load] of Object.entries(routes)) {
+  const { default: Page } = await load();
+  const { head, body } = render(Page);
+  const html = shell
+    .replace("</head>", `${head}</head>`)
+    .replace('<div id="app"></div>', `<div id="app">${body}</div>`);
+  await Bun.write(`dist${path}index.html`, html);
+}
+```
+
+Each page's `<svelte:head>` lands in its own file,
+and the scoped classes match, since both builds compile each component
+from the same path.
+
 ## Build-time data with a macro
 
 A Bun macro runs while the app builds,
