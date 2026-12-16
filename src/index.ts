@@ -32,7 +32,7 @@ import {
   workingDirectory,
 } from "./env.ts";
 import { SvelteBunError } from "./errors.ts";
-import { inlineEsmEnv } from "./esm-env.ts";
+import { esmEnvModule, inlineEsmEnv } from "./esm-env.ts";
 import {
   type ExportsCache,
   findSvelteRoot,
@@ -218,6 +218,8 @@ const NODE_ENVIRONMENT = /@(?:vitest|jest)-environment\s+node\b/;
 const escapeRegExp = (text: string) =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const BARE = /^[@a-z]/;
+const ESM_ENV = /^esm-env$/;
+const ANY = /.*/;
 // Svelte's runtime, not its compiler. At runtime the hook runs on every
 // module Bun loads, so it stays synchronous: a module an async onLoad
 // returns is async, so is each importer, and import.meta.require can't
@@ -964,7 +966,45 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         return { path, namespace: namespaceOf(side) };
       });
 
+      // Svelte 3's and 4's runtimes import no esm-env, so only 5's
+      // needs its values.
+      const svelte5 = (readSvelteMajor(root) ?? 5) >= 5;
+      // A runtime file takes its components' side, so a client copy and
+      // a server copy in one process each get the right `BROWSER`.
+      const runtimeSide = (path: string, args?: OnLoadArgs): Side =>
+        sideOf(RUNTIME_SIDE.exec(path)) ??
+        options.side ??
+        (args ? devServerSide(args) : undefined) ??
+        (atRuntime ? environmentSide() : undefined) ??
+        "client";
+      // At runtime Svelte's esm-env import resolves to a module of the
+      // plugin's values, so Bun loads Svelte's own files from disk and
+      // its transpiler cache, unread by the plugin: under
+      // `--isolate=modules` every test file loads them anew.
+      // compat: Bun 1.4.5 calls no runtime onResolve for a bare import,
+      // so the rewrite below stays until one fires: `svelte` itself
+      // resolves before any of its files load.
+      let bareResolves = false;
+      if (svelte5 && atRuntime) {
+        // Bun keeps a module by namespace and path across plugins, so
+        // the namespace carries the mode.
+        const namespace = `svelte-bun-esm-env-${production ? "prod" : "dev"}`;
+        build.onResolve({ filter: ESM_ENV }, (args) => {
+          const importer = importerPath(args.importer);
+          if (!SVELTE_RUNTIME.test(importer)) return undefined;
+          return { path: runtimeSide(importer), namespace };
+        });
+        build.onLoad({ filter: ANY, namespace }, (args) => ({
+          contents: esmEnvModule({
+            dev: !production,
+            browser: args.path === "client",
+          }),
+          loader: "js",
+        }));
+      }
+
       build.onResolve({ filter: BARE }, (args) => {
+        bareResolves = true;
         if (loadingCompiler) return undefined;
         const copy = sideOf(SIDE_NAMESPACE.exec(args.namespace));
         const importer = importerPath(args.importer);
@@ -1160,24 +1200,17 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         return { contents: entry.css, loader: "css", watchFiles: [entry.from] };
       });
 
-      // Svelte 3's and 4's runtimes import no esm-env, so only 5's
-      // is rewritten.
-      if ((readSvelteMajor(root) ?? 5) >= 5) {
+      if (svelte5) {
         // compat: Bun doesn't fold a constant imported from another
         // module, so Svelte's `if (DEV)` branches would ship; and without
         // the `development` condition, as at runtime, esm-env's DEV reads
-        // NODE_ENV, not the compile's `dev`. The side is its components'.
+        // NODE_ENV, not the compile's `dev`.
         build.onLoad({ filter: SVELTE_RUNTIME }, (args) => {
-          const side =
-            sideOf(RUNTIME_SIDE.exec(args.path)) ??
-            options.side ??
-            devServerSide(args) ??
-            (atRuntime ? environmentSide() : undefined) ??
-            "client";
+          if (atRuntime && bareResolves) return undefined;
           return {
             contents: inlineEsmEnv(readFileSync(args.path, "utf8"), {
               dev: !production,
-              browser: side === "client",
+              browser: runtimeSide(args.path, args) === "client",
             }),
             loader: "js",
           };

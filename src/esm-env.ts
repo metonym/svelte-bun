@@ -22,3 +22,9 @@ export function inlineEsmEnv(
     return `const ${consts.join(", ")};`;
   });
 }
+
+// Stands in for esm-env at runtime, where folding doesn't matter but
+// reading each Svelte file to rewrite its import does.
+export function esmEnvModule(env: { dev: boolean; browser: boolean }): string {
+  return `export const DEV = ${env.dev}, BROWSER = ${env.browser}, NODE = ${!env.browser};`;
+}
