@@ -153,6 +153,53 @@ declares it once:
 declare module "*.css";
 ```
 
+## Component tests with statius
+
+`svelte-bun/host` is the page side of statius's component testing:
+a host page registers the components a test can mount,
+and `mount("Counter", { props })` in a statius test renders one.
+
+```ts
+// ct/host.ts
+import { createHost } from "svelte-bun/host";
+import Counter from "../src/Counter.svelte";
+
+createHost({ Counter });
+```
+
+```html
+<!-- ct/index.html -->
+<main id="root"></main>
+<script type="module" src="./host.ts"></script>
+```
+
+Build it with the plugin, then serve the output to the test run:
+
+```ts
+await Bun.build({
+  entrypoints: ["ct/index.html"],
+  outdir: "dist-ct",
+  plugins: [svelte({ side: "client" })],
+});
+```
+
+`createHost` mounts through `svelte/legacy`'s class API,
+as Playwright's Svelte component testing does:
+`update` sets props in place, so the component keeps its state,
+and `on` adds a listener for a component event.
+It needs Svelte 5.
+
+Two things differ from a Vite-built host page:
+
+- `Bun.build` leaves a template-literal `import()`,
+  such as ``import(`./languages/${name}.js`)``, unbundled,
+  where Vite expands it into a glob.
+  Write the imports out as a map
+  instead: `{ js: () => import("./languages/js.js"), … }`.
+- Bun names chunks `chunk-[hash].js`.
+  A test that routes a chunk by its name sets
+  `naming: { chunk: "[name]-[hash].[ext]" }`, Vite's pattern.
+
 ## Not supported
 
 - Source maps: Bun drops a plugin's source map,

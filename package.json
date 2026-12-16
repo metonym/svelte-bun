@@ -23,6 +23,10 @@
     "./register": {
       "default": "./src/register.ts"
     },
+    "./host": {
+      "types": "./host.d.ts",
+      "default": "./src/host.ts"
+    },
     "./package.json": "./package.json"
   },
   "peerDependencies": {

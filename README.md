@@ -112,7 +112,8 @@ A host with its own bundler compiles files through
 - [Compile API](https://github.com/metonym/svelte-bun/blob/master/docs/compile.md):
   `compileFile()` and `scanImports()`, for another host
 - [Recipes](https://github.com/metonym/svelte-bun/blob/master/docs/recipes.md):
-  prerendering, hydrating, build-time data, CSS types
+  prerendering, hydrating, build-time data, CSS types,
+  and a host page for component tests
 - [Compared](https://github.com/metonym/svelte-bun/blob/master/docs/compared.md):
   what differs from `bun-plugin-svelte`, and how it was measured
 
