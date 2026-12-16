@@ -7,11 +7,23 @@
 // mounts with its values as string props.
 
 import type { Component } from "svelte";
-import { tick } from "svelte";
-import { createClassComponent } from "svelte/legacy";
+import type { createClassComponent } from "svelte/legacy";
 
 type Props = Readonly<Record<string, unknown>>;
 type Listeners = Readonly<Record<string, (...args: unknown[]) => unknown>>;
+
+// Svelte is a peer dependency, so the module loads it when it first
+// mounts: importing svelte-bun/host doesn't need it installed.
+async function loadSvelte(): Promise<{
+  createClassComponent: typeof createClassComponent;
+  tick: () => Promise<void>;
+}> {
+  const [{ tick }, legacy] = await Promise.all([
+    import("svelte"),
+    import("svelte/legacy"),
+  ]);
+  return { createClassComponent: legacy.createClassComponent, tick };
+}
 
 /** What `createHost` sets as `window.__host`: statius's ComponentHost. */
 export interface SvelteHost {
@@ -63,19 +75,20 @@ export function createHost(
         throw new Error(
           `createHost: no component "${name}"; it has ${Object.keys(components).join(", ") || "none"}`,
         );
-      instance = createClassComponent({
+      const svelte = await loadSvelte();
+      instance = svelte.createClassComponent({
         component,
         target,
         props: { ...props },
       });
       listen(on);
-      await tick();
+      await svelte.tick();
     },
     async updateComponent(props, on) {
       if (!instance) throw new Error("createHost: nothing is mounted");
       instance.$set({ ...props });
       listen(on);
-      await tick();
+      await (await loadSvelte()).tick();
     },
   };
   Reflect.set(window, "__host", host);
