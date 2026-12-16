@@ -198,7 +198,7 @@ type Config = {
 
 type Setup = {
   // perf[warm start]: loaded on the first miss, so a run that every
-  // compile hits never loads it: 145 to 41 ms for a process rendering one
+  // compile hits never loads it: 123 to 41 ms for a process rendering one
   // cached component.
   compiler: () => SvelteCompiler;
   version: string;
