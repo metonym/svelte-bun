@@ -130,7 +130,7 @@ test("an effect sees each change", () => {
 ```
 
 Any name with `.svelte.`
-before its `.ts` or `.js` compiles this way, from svelte-bun 0.12.0.
+before its `.ts` or `.js` compiles this way.
 
 ## Testing Library
 
@@ -157,6 +157,42 @@ test("counts each click", async () => {
   expect(button.textContent).toBe("Likes: 1");
 });
 ```
+
+## In a real browser
+
+`svelte-bun/host` mounts components in a real browser for
+[statius](https://github.com/metonym/statius)'s component tests:
+a host page registers them by name, and a test mounts one with props,
+clicks it, updates it and unmounts it.
+
+```ts
+// ct/host.ts
+import { createHost } from "svelte-bun/host";
+
+import Counter from "../src/Counter.svelte";
+
+createHost({ Counter });
+```
+
+```ts
+// ct/counter.e2e.ts
+import { createComponentTest } from "statius/ct";
+import { expect } from "statius";
+
+const test = createComponentTest({ page: "/index.html" });
+
+test("keeps its count when a prop changes", async ({ mount }) => {
+  const counter = await mount("Counter", { props: { label: "Likes" } });
+  const button = counter.getByRole("button");
+  await button.click();
+  await counter.update({ props: { label: "Total" } });
+  await expect(button).toHaveText("Total: 1");
+});
+```
+
+[Component tests with statius](recipes.md#component-tests-with-statius)
+builds and serves the host page.
+It needs Svelte 5.
 
 ## Speed
 
@@ -231,5 +267,6 @@ bun --config=bunfig.server.toml test --isolate src/Counter.ssr.test.ts
 
 - [Options](options.md#at-runtime): the preload,
   its cache and its options
-- [Recipes](recipes.md): prerendering and hydrating
+- [Recipes](recipes.md): the statius host page,
+  prerendering and hydrating
 - [Compared](compared.md): what `bun-plugin-svelte` does in `bun test`

@@ -55,6 +55,8 @@ Ran 1 test across 1 file. [102.00ms]
 Each compile is cached on disk, so a suite compiles a component once,
 not once per test file: 40 test files run in 141 ms on the server
 and 591 ms in happy-dom, each file loading its own modules, on an M2.
+For a real browser, `svelte-bun/host` mounts components for statius's
+component tests.
 
 ## Quick start
 
@@ -120,7 +122,8 @@ to prerender pages.
 ## Docs
 
 - [Testing](https://github.com/metonym/svelte-bun/blob/master/docs/testing.md):
-  DOM and server tests, runes in a test file, speed, Bun 1.4.5
+  DOM and server tests, runes in a test file,
+  components in a real browser with `svelte-bun/host`, speed, Bun 1.4.5
 - [Options](https://github.com/metonym/svelte-bun/blob/master/docs/options.md):
   every option, `svelte.config.js`, the cache, Svelte 3 and 4,
   custom renderers
