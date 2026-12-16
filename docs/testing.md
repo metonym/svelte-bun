@@ -218,7 +218,9 @@ each process shares the same compile cache.
 ## On Bun 1.4.5
 
 Bun 1.4.5's test runner has no `environment` and no `--isolate=modules`,
-and its runtime skips the plugin when resolving `svelte`.
+and its runtime skips the plugin when resolving `svelte`,
+so a DOM test gets Svelte's server build
+and `mount` throws `` `mount(...)` is not available on the server ``.
 Install the DOM with a preload, and resolve Svelte's browser build
 with `--conditions`:
 
