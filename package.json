@@ -1,7 +1,7 @@
 {
   "name": "svelte-bun",
   "version": "0.12.0",
-  "description": "Svelte for Bun.build and Bun's dev server.",
+  "description": "Svelte for Bun's dev server, Bun.build and bun test.",
   "license": "MIT",
   "author": "Eric Liu (https://github.com/metonym)",
   "repository": {
