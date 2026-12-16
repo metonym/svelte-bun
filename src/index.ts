@@ -507,6 +507,22 @@ function printWarning(warning: string, path: string): void {
   if (!NODE_MODULES.test(path)) warn(`svelte: ${warning}`);
 }
 
+// compat: Bun prints the frame of the plugin's throw, not the file's, so
+// the message carries Svelte's position and frame of the source.
+function compileFailure(path: string, cause: unknown): string {
+  if (!(cause instanceof Error)) return `${path}: ${String(cause)}`;
+  const start: unknown = Reflect.get(cause, "start");
+  const frame: unknown = Reflect.get(cause, "frame");
+  const at =
+    isRecord(start) &&
+    typeof start.line === "number" &&
+    typeof start.column === "number"
+      ? `:${String(start.line)}:${String(start.column)}`
+      : "";
+  const shown = typeof frame === "string" && frame !== "" ? `\n${frame}` : "";
+  return `${path}${at}: ${cause.message}${shown}`;
+}
+
 // From the package, not the compiler, so reading it loads no compiler;
 // undefined where Svelte doesn't resolve.
 function readSvelteVersion(root: string): string | undefined {
@@ -1145,7 +1161,7 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           }
           throw new SvelteBunError(
             "SB_COMPILE_FAILED",
-            `svelte-bun: ${args.path}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            `svelte-bun: ${compileFailure(args.path, cause)}`,
             { cause },
           );
         }

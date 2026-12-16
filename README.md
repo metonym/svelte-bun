@@ -7,8 +7,8 @@ loads them: the dev server with hot updates, `Bun.build`,
 `bun run` and `bun test`, each from one line of bunfig.
 It reads `svelte.config.js`, so preprocessors and compiler options carry
 over from a Vite project.
-When Svelte rejects a file, the build or test fails with that file
-and Svelte's message.
+When Svelte rejects a file, the build or test fails with the file,
+line and column, and Svelte's message.
 
 | On Bun 1.4.6, Svelte 5.59.1                             | `bun-plugin-svelte` 0.0.6                                        | `svelte-bun`            |
 | :------------------------------------------------------ | :--------------------------------------------------------------- | :---------------------- |
