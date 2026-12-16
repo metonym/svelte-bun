@@ -183,6 +183,23 @@ await Bun.build({
 });
 ```
 
+With many fixtures, wrap each in `lazy` so the page imports one only
+when a test mounts it, as Playwright's component testing does.
+A page that imports them all up front loads every chunk they import,
+so a test can't route one, and module state one fixture sets is there
+for the next:
+
+```ts
+import { createHost, lazy } from "svelte-bun/host";
+
+createHost({
+  Counter: lazy(() => import("../src/Counter.svelte")),
+  Tabs: lazy(() => import("../src/Tabs.svelte")),
+});
+```
+
+Build with `splitting: true` to give each its own chunk.
+
 `createHost` mounts through `svelte/legacy`'s class API,
 as Playwright's Svelte component testing does:
 `update` sets props in place, so the component keeps its state,
