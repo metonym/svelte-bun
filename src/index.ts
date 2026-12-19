@@ -909,10 +909,11 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       const SIDE_COMPONENT = new RegExp(
         `((${ends})|${RUNE_MODULE.source.slice(0, -1)})(\\?(client|server))?$`,
       );
-      // compat: Bun runs a build's macros, and leaves
-      // process.env.NODE_ENV in its output, as development unless the
-      // build defines it. Bun.plugin() at runtime has no config, though
-      // the type says it does.
+      // compat: Bun leaves process.env.NODE_ENV in a build's output, as
+      // development unless the build defines it. Since Bun 1.5 the define
+      // doesn't reach macros, which see the env the process started with.
+      // Bun.plugin() at runtime has no config, though the type says
+      // it does.
       const config:
         { define?: Record<string, string>; target?: string } | undefined =
         build.config;

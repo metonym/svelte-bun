@@ -136,9 +136,15 @@ import { loadExamples } from "./examples.js" with { type: "macro" };
 export const examples = loadExamples();
 ```
 
-With `production: true`, svelte-bun defines `process.env.NODE_ENV` as
-`"production"` for the build, so a macro sees it too; without a define,
-Bun runs macros with `development`.
+A macro sees the environment the build's process started with:
+Bun 1.5 runs macros on their own thread,
+and neither a `define` nor a later change to `process.env` reaches them.
+So with `production: true`, the app's code sees `NODE_ENV` as
+`"production"`, but a macro sees it only when the build starts that way:
+
+```sh
+NODE_ENV=production bun build.ts
+```
 Write the macro in JavaScript, with a `.d.ts` beside it:
 a TypeScript macro brings its imports into the client's typecheck.
 
