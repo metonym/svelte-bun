@@ -97,7 +97,7 @@ bun build.ts
 The dev server, the DOM environment and `--isolate=modules` need Bun
 1.5.0;
 [Testing](https://github.com/metonym/svelte-bun/blob/master/docs/testing.md)
-covers `bun test` on Bun 1.4.5.
+covers `bun test`.
 
 ## From code
 
@@ -124,7 +124,7 @@ to prerender pages.
 
 - [Testing](https://github.com/metonym/svelte-bun/blob/master/docs/testing.md):
   DOM and server tests, runes in a test file,
-  components in a real browser with `svelte-bun/host`, speed, Bun 1.4.5
+  components in a real browser with `svelte-bun/host`, speed
 - [Options](https://github.com/metonym/svelte-bun/blob/master/docs/options.md):
   every option, `svelte.config.js`, the cache, Svelte 3 and 4,
   custom renderers

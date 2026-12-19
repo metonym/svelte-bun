@@ -59,8 +59,7 @@ so each file compiles for its own side:
 a DOM test and a server test pass in one run.
 `environment` takes `"jsdom"` too, with `jsdom` installed.
 The options in `svelte.config.js` apply, as in the dev server.
-`environment` and `--isolate=modules` need Bun 1.5.0;
-[On Bun 1.4.5](#on-bun-145) sets up the same tests without them.
+`environment` and `--isolate=modules` need Bun 1.5.0.
 
 ## On the server
 
@@ -219,48 +218,6 @@ Most of a DOM file's time is the DOM starting up,
 so happy-dom suits a large suite.
 `--parallel` spreads the files over processes;
 each process shares the same compile cache.
-
-## On Bun 1.4.5
-
-Bun 1.4.5's test runner has no `environment` and no `--isolate=modules`,
-and its runtime skips the plugin when resolving `svelte`,
-so a DOM test gets Svelte's server build
-and `mount` throws `` `mount(...)` is not available on the server ``.
-Install the DOM with a preload, and resolve Svelte's browser build
-with `--conditions`:
-
-```sh
-bun add -d @happy-dom/global-registrator
-```
-
-```ts
-// happydom.ts
-import { GlobalRegistrator } from "@happy-dom/global-registrator";
-
-GlobalRegistrator.register();
-```
-
-```toml
-# bunfig.toml
-[test]
-preload = ["./happydom.ts", "svelte-bun/register"]
-```
-
-```sh
-bun test --isolate --conditions browser
-```
-
-Server tests run apart, from a config without the DOM:
-
-```toml
-# bunfig.server.toml
-[test]
-preload = ["svelte-bun/register"]
-```
-
-```sh
-bun --config=bunfig.server.toml test --isolate src/Counter.ssr.test.ts
-```
 
 ## Not supported
 
