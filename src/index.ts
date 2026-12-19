@@ -220,10 +220,6 @@ const escapeRegExp = (text: string) =>
 const BARE = /^[@a-z]/;
 const ESM_ENV = /^esm-env$/;
 const ANY = /.*/;
-// Svelte's runtime, not its compiler. At runtime the hook runs on every
-// module Bun loads, so it stays synchronous: a module an async onLoad
-// returns is async, so is each importer, and import.meta.require can't
-// load the compiler then.
 const SVELTE_RUNTIME =
   /[\\/]node_modules[\\/]svelte[\\/]src[\\/](?!compiler[\\/]).+\.js$/;
 // `Foo.svelte?client` loads a copy compiled for that side, in a namespace
@@ -1002,10 +998,6 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       // plugin's values, so Bun loads Svelte's own files from disk and
       // its transpiler cache, unread by the plugin: under
       // `--isolate=modules` every test file loads them anew.
-      // compat: Bun 1.4.5 calls no runtime onResolve for a bare import,
-      // so the rewrite below stays until one fires: `svelte` itself
-      // resolves before any of its files load.
-      let bareResolves = false;
       if (svelte5 && atRuntime) {
         // Bun keeps a module by namespace and path across plugins, so
         // the namespace carries the mode.
@@ -1025,7 +1017,6 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       }
 
       build.onResolve({ filter: BARE }, (args) => {
-        bareResolves = true;
         if (loadingCompiler) return undefined;
         const copy = sideOf(SIDE_NAMESPACE.exec(args.namespace));
         const importer = importerPath(args.importer);
@@ -1215,21 +1206,18 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         return { contents: entry.css, loader: "css", watchFiles: [entry.from] };
       });
 
-      if (svelte5) {
+      if (svelte5 && !atRuntime) {
         // compat: Bun doesn't fold a constant imported from another
         // module, so Svelte's `if (DEV)` branches would ship; and without
-        // the `development` condition, as at runtime, esm-env's DEV reads
-        // NODE_ENV, not the compile's `dev`.
-        build.onLoad({ filter: SVELTE_RUNTIME }, (args) => {
-          if (atRuntime && bareResolves) return undefined;
-          return {
-            contents: inlineEsmEnv(readFileSync(args.path, "utf8"), {
-              dev: !production,
-              browser: runtimeSide(args.path, args) === "client",
-            }),
-            loader: "js",
-          };
-        });
+        // the `development` condition esm-env's DEV reads NODE_ENV, not
+        // the compile's `dev`.
+        build.onLoad({ filter: SVELTE_RUNTIME }, (args) => ({
+          contents: inlineEsmEnv(readFileSync(args.path, "utf8"), {
+            dev: !production,
+            browser: runtimeSide(args.path, args) === "client",
+          }),
+          loader: "js",
+        }));
       }
     },
   };
