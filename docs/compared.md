@@ -31,7 +31,9 @@ with the plugin in bunfig, on a fixture app opened in WebKit.
   binding before `mount` assigns it, so a component that sets the title
   throws
   `undefined is not an object (evaluating '$.document.title = …')`.
-  svelte-bun reads the global in client code instead.
+  Bun 1.5.0 keeps the binding live
+  ([oven-sh/bun#49452](https://github.com/oven-sh/bun/issues/49452)),
+  and svelte-bun leaves it to Bun.
 - **The `svelte` condition**: the dev server ignores a plugin's
   `conditions`, so a library that ships its components under `svelte`,
   as Carbon and svelte-highlight do, fails

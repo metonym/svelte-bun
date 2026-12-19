@@ -44,12 +44,12 @@ test("counts each click", () => {
 
 ```text
 $ bun test src/Counter.test.ts
-bun test v1.4.6-canary.1 (7624a7ea1)
+bun test v1.5.0 (9749a871a)
 
  1 pass
  0 fail
  1 expect() calls
-Ran 1 test across 1 file. [102.00ms]
+Ran 1 test across 1 file. [161.00ms]
 ```
 
 Each compile is cached on disk, so a suite compiles a component once,
@@ -94,9 +94,10 @@ bun test src/Counter.test.ts
 bun build.ts
 ```
 
-The DOM environment and `--isolate=modules` need Bun 1.4.6;
+The dev server, the DOM environment and `--isolate=modules` need Bun
+1.5.0;
 [Testing](https://github.com/metonym/svelte-bun/blob/master/docs/testing.md)
-covers Bun 1.4.5.
+covers `bun test` on Bun 1.4.5.
 
 ## From code
 

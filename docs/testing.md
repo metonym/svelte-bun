@@ -59,6 +59,8 @@ so each file compiles for its own side:
 a DOM test and a server test pass in one run.
 `environment` takes `"jsdom"` too, with `jsdom` installed.
 The options in `svelte.config.js` apply, as in the dev server.
+`environment` and `--isolate=modules` need Bun 1.5.0;
+[On Bun 1.4.5](#on-bun-145) sets up the same tests without them.
 
 ## On the server
 
