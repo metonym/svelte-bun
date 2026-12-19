@@ -226,7 +226,6 @@ const ANY = /.*/;
 // load the compiler then.
 const SVELTE_RUNTIME =
   /[\\/]node_modules[\\/]svelte[\\/]src[\\/](?!compiler[\\/]).+\.js$/;
-const LIVE_GLOBAL = /\$\.(document|window)\b/g;
 // `Foo.svelte?client` loads a copy compiled for that side, in a namespace
 // of its own, since Bun keys a module by its path and namespace: both
 // copies live in one process. What a copy imports takes its side.
@@ -1168,12 +1167,6 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
         }
         for (const warning of reported) report(warning, args.path);
         let js = out.js;
-        // compat: Bun's dev server re-exports Svelte's `$document` and
-        // `$window` by value, before `mount` assigns them, so the client
-        // reads the globals instead. Svelte 3 and 4 have no `$.` runtime.
-        if (side === "client" && inDevServer && major >= 5) {
-          js = js.replace(LIVE_GLOBAL, "$1");
-        }
         // A custom renderer has no DOM for CSS to style.
         if (side === "client" && out.css !== undefined && !renderer) {
           // Beside the component, so the CSS's relative `@import`s resolve.
