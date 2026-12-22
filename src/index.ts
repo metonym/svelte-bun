@@ -34,6 +34,7 @@ import {
 } from "./env.ts";
 import { SvelteBunError } from "./errors.ts";
 import { esmEnvModule, inlineEsmEnv } from "./esm-env.ts";
+import type * as Pool from "./pool.ts";
 import {
   type ExportsCache,
   findSvelteRoot,
@@ -177,6 +178,14 @@ export type SvelteBunOptions = {
    * such as the source of files a preprocessor inlines, as one string.
    */
   cacheKey?: (path: string, source: string) => string | undefined;
+  /**
+   * How many worker threads one `Bun.build` also compiles on. They
+   * start once the build has compiled for a while on its own thread, so a
+   * small or a warm build starts none, and stop when it ends. The dev
+   * server and the runtime use none.
+   * @default 0
+   */
+  workers?: number;
 };
 
 // As vite-plugin-svelte calls it, so one config serves both: the
@@ -210,6 +219,11 @@ type Setup = {
   conditions: readonly string[];
   dedupe: boolean;
 };
+
+// perf[cold build]: a worker loads Svelte's compiler, 62 to 79 ms, then
+// runs it slowly until it warms up: a build of 1,000 small components,
+// 1.9 s, ended no sooner on four that started after 150 ms.
+const POOL_AFTER_MS = 500;
 
 const SVELTE_SPECIFIER = /^svelte(\/|$)/;
 // Vitest's and Jest's per-file comment, matched anywhere in the file,
@@ -645,6 +659,13 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
       ? undefined
       : parseA11yMode(options.a11y, "svelte-bun: a11y");
   const a11yOf = (): A11yMode => optionA11y ?? configOf().a11y ?? "svelte5";
+  const { workers } = options;
+  if (workers !== undefined && !(Number.isInteger(workers) && workers >= 0)) {
+    throw new SvelteBunError(
+      "SB_CONFIG_INVALID",
+      `svelte-bun: workers is ${String(workers)}: make it a whole number, 0 for none`,
+    );
+  }
   const stylesheets = new Map<string, { css: string; from: string }>();
   const exportsCache: ExportsCache = new Map();
   const barrelCache: BarrelCache = new Map();
@@ -924,6 +945,29 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           "process.env.NODE_ENV": JSON.stringify("production"),
         };
       }
+      let compiledMs = 0;
+      let pool: Pool.CompilePool | undefined;
+      const poolOf = (): Pool.CompilePool | undefined => {
+        if (pool || atRuntime || inDevServer) return pool;
+        if (!workers || compiledMs < POOL_AFTER_MS) {
+          return undefined;
+        }
+        // Loaded here, not on import, so only a long build loads it.
+        // eslint-disable-next-line typescript/no-unsafe-assignment -- import.meta.require is untyped; the module is this package's own
+        const module: typeof Pool = import.meta.require("./pool.ts");
+        pool = module.createCompilePool(
+          workers,
+          Bun.resolveSync("svelte/compiler", root),
+        );
+        return pool;
+      };
+      if (config !== undefined && !inDevServer) {
+        build.onEnd(() => {
+          pool?.close();
+          pool = undefined;
+          compiledMs = 0;
+        });
+      }
       // onResolve gets no side, so a build's comes from its target.
       const buildSide: Side =
         config?.target === "bun" || config?.target === "node"
@@ -1127,20 +1171,28 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
             out = hit;
             reported = disk.cache.markReported(hit.warnings);
           } else {
-            out = compileComponent(
-              compiler(),
-              source,
-              {
-                filename: args.path,
-                side,
-                dev: !production,
-                // Only the dev server provides `import.meta.hot`.
-                hmr,
-                ...(css ? { css } : {}),
-                ...(fileOptions ? { compilerOptions: fileOptions } : {}),
-              },
-              a11y,
-            );
+            const compileOptions = {
+              filename: args.path,
+              side,
+              dev: !production,
+              // Only the dev server provides `import.meta.hot`.
+              hmr,
+              ...(css ? { css } : {}),
+              ...(fileOptions ? { compilerOptions: fileOptions } : {}),
+            };
+            const inWorker = poolOf()?.compile(source, compileOptions, a11y);
+            out = inWorker && (await inWorker);
+            if (!out) {
+              const svelteCompiler = compiler();
+              const started = performance.now();
+              out = compileComponent(
+                svelteCompiler,
+                source,
+                compileOptions,
+                a11y,
+              );
+              compiledMs += performance.now() - started;
+            }
             disk?.cache.saveCompiled(key, out);
             disk?.cache.markReported(out.warnings);
             reported = out.warnings;

@@ -32,6 +32,7 @@ await Bun.build({
 | `a11y`            | on Svelte 3 and 4, `"svelte5"` drops the [a11y warnings Svelte 5 skips](#svelte-3-and-4) on an element with a spread attribute; `"legacy"` keeps them | `svelte.config.js`'s `svelteBun.a11y`, then `bunfig.toml`'s; else `"svelte5"` |
 | `cache`           | keep each component's preprocessed and compiled output on disk: `true`, a directory, or `{ dir, maxAge }`                  | `svelte.config.js`'s `svelteBun.cache`, then `bunfig.toml`'s; else on in Bun's dev server and runtime, off in `Bun.build` |
 | `cacheKey`        | inputs from outside a file that change its preprocessed output                                                             | none                                          |
+| `workers`         | how many worker threads one `Bun.build` also [compiles on](#workers)                                                        | `0`                                                                          |
 
 ## `svelte.config.js`
 
@@ -468,6 +469,40 @@ medians of 15 on Bun 1.4.6.
 A directory that can't be created, as on a read-only checkout,
 means no cache, and no error.
 
+## `workers`
+
+```ts
+svelte({ workers: 2 });
+```
+
+A `Bun.build` that has compiled for half a second on its own thread
+shares the rest with this many worker threads,
+and stops them when it ends.
+A small build, or one the [cache](#cache) holds, starts none,
+and neither do the dev server and Bun's runtime.
+The output is the same either way.
+
+It's off by default, because it costs CPU and memory
+and doesn't always save time: each worker loads its own copy of Svelte's
+compiler and runs it slowly until it warms up.
+It can help a cold build that is mostly compiling,
+on a machine with idle cores.
+Time your own build with and without it.
+On a busy 8-core M2 with Bun 1.5.0, the medians were:
+
+| Cold build                                     | No workers |      2 |      4 |
+| ---------------------------------------------- | ---------: | -----: | -----: |
+| 400 large components and nothing else, 8 runs  |      9.2 s |  6.5 s |  8.5 s |
+| Carbon's docs, 1,645 components, 9 runs        |     12.8 s | 14.7 s | 12.7 s |
+
+The docs build used 14.0 s of CPU time with none and 23.5 s with four.
+
+Preprocessors, `load`, `cacheKey`, `onwarn` and a `warningFilter` run on
+the build's thread, since a function can't be sent to a worker.
+A component whose compiler options hold another function,
+such as `cssHash`, compiles there too, and so does one that fails,
+so its error is Svelte's own.
+
 ## One place for the options
 
 The plugin can be the config, as `sveltekit()` is in SvelteKit 3:
@@ -515,7 +550,7 @@ Each plugin gives the options it compiles with as `plugin.api.options`,
 the same field vite-plugin-svelte uses: its own over `svelte.config.*`
 and `bunfig.toml`'s `cache`, with the defaults filled in,
 read when first asked for and frozen.
-`onwarn`, `load`, `production` and `side` are left out:
+`onwarn`, `load`, `production`, `side` and `workers` are left out:
 they belong to a build, not to the project.
 So are `bunfig.toml`'s overrides and `SVELTE_BUN_COMPILER_OPTIONS`,
 which Vite reads neither of.
