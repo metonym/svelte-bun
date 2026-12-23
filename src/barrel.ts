@@ -8,17 +8,19 @@ export type BarrelCache = Map<string, Map<string, Target> | undefined>;
 type Target = { file: string; name: string };
 
 const SCRIPT = /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/g;
-// Only `import { a, b as c } from "lib"` and `import A from "lib"`; never
-// a namespace or side-effect import.
+// Only `import A from "lib"`, `import { a, b as c } from "lib"` and both
+// at once; never a namespace, side-effect or `import type` one.
 const IMPORT =
-  /^([ \t]*)import\s+(?:\{([^}]*)\}|([A-Za-z_$][\w$]*))\s*from\s*(["'])([^"']+)\4;?/gm;
+  /^([ \t]*)import\s+(?:([A-Za-z_$][\w$]*)\s*(?:,\s*\{([^}]*)\}\s*)?|\{([^}]*)\}\s*)from\s*(["'])([^"']+)\5;?/gm;
 const REEXPORT = /^export\s*\{([^}]*)\}\s*from\s*(["'])(\.{1,2}\/[^"']+)\2$/;
 const COMMENT = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 const BARE = /^[@a-z]/;
 const ALIAS = /\s+as\s+/;
+const TYPE = /^type\s+/;
 
 function specifiers(list: string): { name: string; local: string }[] {
   return list
+    .replace(COMMENT, "")
     .split(",")
     .map((part) => part.trim())
     .filter(Boolean)
@@ -42,7 +44,7 @@ function readBarrel(file: string): Map<string, Target> | undefined {
     if (!reexport) return undefined;
     const target = join(dirname(file), reexport[3] ?? "");
     for (const { name, local } of specifiers(reexport[1] ?? "")) {
-      if (name.startsWith("type ")) continue;
+      if (TYPE.test(name)) continue;
       targets.set(local, { file: target, name });
     }
   }
@@ -54,10 +56,18 @@ function rewriteImport(
   indent: string,
   imports: { name: string; local: string }[],
   barrel: Map<string, Target>,
+  specifier: string,
 ): string {
-  if (imports.some(({ name }) => name.startsWith("type "))) return statement;
   const lines = [];
   for (const { name, local } of imports) {
+    if (TYPE.test(name)) {
+      const type = name.replace(TYPE, "");
+      const as = local === name ? "" : ` as ${local}`;
+      lines.push(
+        `${indent}import type { ${type}${as} } from ${JSON.stringify(specifier)};`,
+      );
+      continue;
+    }
     const target = barrel.get(name);
     if (!target) return statement;
     const from = JSON.stringify(target.file);
@@ -87,8 +97,9 @@ export function rewriteBarrelImports(
         (
           statement,
           indent: string,
-          list: string | undefined,
           defaultName: string | undefined,
+          beside: string | undefined,
+          list: string | undefined,
           _quote,
           specifier: string,
         ) => {
@@ -99,11 +110,12 @@ export function rewriteBarrelImports(
           }
           if (!cache.has(entry)) cache.set(entry, readBarrel(entry));
           const barrel = cache.get(entry);
-          const imports = defaultName
-            ? [{ name: "default", local: defaultName }]
-            : specifiers(list ?? "");
+          const imports = specifiers(beside ?? list ?? "");
+          if (defaultName) {
+            imports.unshift({ name: "default", local: defaultName });
+          }
           return barrel
-            ? rewriteImport(statement, indent, imports, barrel)
+            ? rewriteImport(statement, indent, imports, barrel, specifier)
             : statement;
         },
       );

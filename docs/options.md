@@ -327,6 +327,8 @@ Bun drops the components an app doesn't use, but keeps their CSS,
 so svelte-bun rewrites a component's named import from such a barrel,
 `import { Highlight } from "svelte-highlight"`, to the file
 it re-exports.
+A default import, one beside named imports,
+and inline `type` specifiers work too.
 A barrel that does anything else is left alone.
 
 Only a barrel installed in `node_modules` is rewritten.
