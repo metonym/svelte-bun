@@ -1,8 +1,9 @@
 /** Code a Svelte file's imports are in, and its loader. */
 export type ScanPart = { code: string; loader: "js" | "ts" };
 
-const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script>/g;
-const TS_LANG = /\blang=["']ts["']/;
+// spec: a quoted attribute can hold a `>`, as `generics` does.
+const SCRIPT = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/g;
+export const TS_LANG: RegExp = /\blang=(["']?)(?:ts|typescript)\1(?![\w-])/;
 
 /**
  * Finds the code a Svelte file's imports are in, without compiling it. A
