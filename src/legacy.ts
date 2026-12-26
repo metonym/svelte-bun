@@ -2,7 +2,9 @@
 // leave a script's TypeScript to a preprocessor, and spell warning codes
 // with hyphens. Only they load this.
 
-const SCRIPT = /<!--([\s\S]*?)-->|<script(\s[^>]*)?>([\s\S]*?)<\/script>/g;
+// spec: a quoted attribute can hold a `>`, as `generics` does.
+const SCRIPT =
+  /<!--([\s\S]*?)-->|<script(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?>([\s\S]*?)<\/script>/g;
 const TS_LANG = /\blang=(["']?)(?:ts|typescript)\1(?![\w-])/;
 const SVELTE_IGNORE = /^(\s*svelte-ignore\s)([\s\S]*)$/;
 const IGNORE_CODE = /[\w$-]+|,/g;
