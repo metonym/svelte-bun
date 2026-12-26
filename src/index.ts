@@ -892,12 +892,19 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
   const api = {
     get options(): ResolvedSvelteOptions {
       const config = configOf();
+      const compilerOptions = options.compilerOptions ?? config.compilerOptions;
+      const compilerCss = compilerOptions?.css;
       return Object.freeze({
         root,
         extensions: options.extensions ?? config.extensions ?? [".svelte"],
         preprocess: options.preprocess ?? config.preprocess,
-        compilerOptions: options.compilerOptions ?? config.compilerOptions,
-        css: options.css ?? "external",
+        compilerOptions,
+        css:
+          options.css ??
+          // compat: Svelte 3 and 4 also take `true`, to inject.
+          (compilerCss === "injected" || compilerCss === true
+            ? "injected"
+            : "external"),
         conditions: options.conditions ?? ["svelte"],
         cache: options.cache ?? config.cache?.value ?? false,
         cacheKey: options.cacheKey,
