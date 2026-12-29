@@ -413,12 +413,29 @@ rather than reading a stale entry:
   `jsconfig.json`, `bun.lock`, `bun.lockb`, `package-lock.json`,
   `pnpm-lock.yaml` and `yarn.lock`, since the preprocessors are
   functions svelte-bun can't read.
-- **Compiled**: the path, the source after preprocessing,
-  the working directory, which Svelte names the file relative to,
+- **Compiled**: the path, relative to the working directory as Svelte
+  names it, the source after preprocessing,
   the Svelte and svelte-bun versions,
   `compilerOptions` with the file's overrides,
   `dynamicCompileOptions` and `SVELTE_BUN_COMPILER_OPTIONS` merged in,
   the side, production, hot updates, and `css`.
+
+Checkouts of one repository, such as git worktrees,
+can share a directory, so a component one compiled is a hit in the rest:
+
+```toml
+# bunfig.toml
+[svelte-bun]
+cache = { dir = "~/.cache/svelte-bun" }
+```
+
+A leading `~/` is the home directory.
+Preprocessed entries aren't shared, since a preprocessor may read files
+beside the component, nor is a compile of a file outside the working
+directory, or one with a function in its `compilerOptions`,
+such as `cssHash`: their keys keep the whole path.
+A `warningFilter` is the exception: its compiles are shared by checkouts
+whose salt files match.
 
 A preprocessor whose output depends on any other file,
 as one that inlines another file's source does,

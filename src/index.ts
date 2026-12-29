@@ -11,6 +11,7 @@ import {
   type CompileCache,
   createCompileCache,
   parseCacheOption,
+  pathKey,
   preprocessSalt,
 } from "./cache.ts";
 import {
@@ -1158,13 +1159,9 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           );
           const hmr = !production && inDevServer && devServerHmr(args);
           const a11y = a11yOf();
-          // Svelte names the file relative to the working directory in
-          // a dev compile, and Svelte 5 hashes that name for the scoped
-          // CSS classes, so a start from another directory misses.
           const key = [
-            args.path,
+            ...pathKey(args.path, workingDirectory(), fileOptions, disk?.salt),
             source,
-            workingDirectory(),
             version,
             side,
             !production,
@@ -1175,8 +1172,15 @@ export function svelte(options: SvelteBunOptions = {}): SveltePlugin {
           ];
           const hit = disk?.cache.compiled(key);
           if (hit && disk) {
-            out = hit;
-            reported = disk.cache.markReported(hit.warnings);
+            // Its warnings name the file of the checkout that wrote it.
+            out = {
+              ...hit,
+              warnings: hit.warnings.map((warning) => ({
+                ...warning,
+                filename: args.path,
+              })),
+            };
+            reported = disk.cache.markReported(out.warnings);
           } else {
             const compileOptions = {
               filename: args.path,

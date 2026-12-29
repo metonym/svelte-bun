@@ -13,7 +13,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -33,7 +34,8 @@ type Part = string | number | boolean | undefined;
 /** Where the compile cache lives, and how long an unread entry stays. */
 export type CacheOptions = {
   /**
-   * The directory, relative to `root`.
+   * The directory, relative to `root`; a leading `~/` is the home
+   * directory. Checkouts that name one directory share its entries.
    * @default "node_modules/.cache/svelte-bun"
    */
   dir?: string;
@@ -112,6 +114,12 @@ function parseDuration(value: string, label: string): number {
   return Number(match[1]) * unitMs;
 }
 
+function resolveDir(root: string, dir: string): string {
+  return dir.startsWith("~/")
+    ? join(homedir(), dir.slice(2))
+    : resolve(root, dir);
+}
+
 // The value as given, once it's checked, so api.options can report it,
 // and what it sets: undefined settings for a cache that's off. `label`
 // names where the value came from, for the error.
@@ -130,7 +138,7 @@ export function parseCacheOption(
   }
   if (typeof value === "string") {
     const settings = {
-      dir: resolve(root, value),
+      dir: resolveDir(root, value),
       maxAgeMs: DEFAULT_MAX_AGE_MS,
     };
     return { value, settings };
@@ -147,7 +155,7 @@ export function parseCacheOption(
       : parseDuration(value.maxAge, label);
   return {
     value,
-    settings: { dir: resolve(root, value.dir ?? DEFAULT_DIR), maxAgeMs },
+    settings: { dir: resolveDir(root, value.dir ?? DEFAULT_DIR), maxAgeMs },
   };
 }
 
@@ -196,6 +204,33 @@ export function preprocessSalt(root: string): string {
       return existsSync(path) ? readFileSync(path, "utf8") : undefined;
     }),
   );
+}
+
+// The path a compile's key holds. Svelte names a file under the working
+// directory relative to it, in a dev compile and in the hash of its scoped
+// CSS classes, so two checkouts' compiles of one source are the same.
+// The whole path for a file outside it, as Svelte names that one, and when
+// an option is a function that may read it, such as `cssHash`. A
+// `warningFilter` only picks warnings, but its source doesn't show what it
+// closes over, so the salt, which holds the config that has it, joins it.
+export function pathKey(
+  path: string,
+  cwd: string,
+  options: Readonly<Record<string, unknown>> | undefined,
+  salt: string | undefined,
+): string[] {
+  const name = relative(cwd, path);
+  let own = name.startsWith("..") || isAbsolute(name);
+  let filtered = false;
+  JSON.stringify(options, (option, value: unknown) => {
+    if (typeof value === "function") {
+      if (option === "warningFilter") filtered = true;
+      else own = true;
+    }
+    return value;
+  });
+  if (own) return [path, cwd];
+  return filtered ? [name, salt ?? ""] : [name];
 }
 
 function isWarning(value: unknown): value is CompileWarning {
