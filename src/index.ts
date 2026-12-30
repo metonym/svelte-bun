@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import type { BunPlugin, OnLoadArgs } from "bun";
+import type { CompileOptions } from "svelte/compiler";
 
 import { type BarrelCache, rewriteBarrelImports } from "./barrel.ts";
 import { loadBunfigSettings, type Override } from "./bunfig.ts";
@@ -55,7 +56,7 @@ export type DynamicCompileOptions = (file: {
   readonly filename: string;
   readonly code: string;
   readonly compileOptions: Readonly<Record<string, unknown>>;
-}) => Readonly<Record<string, unknown>> | undefined;
+}) => Readonly<CompileOptions> | undefined;
 
 /**
  * The options a plugin compiles with, its own merged over
@@ -114,7 +115,7 @@ export type SvelteBunOptions = {
    */
   extensions?: readonly string[];
   /** @default svelte.config.js's */
-  compilerOptions?: Readonly<Record<string, unknown>>;
+  compilerOptions?: Readonly<CompileOptions>;
   /**
    * Compiler options for one file, merged over `compilerOptions` and
    * bunfig.toml's overrides, as vite-plugin-svelte's hook of the same
